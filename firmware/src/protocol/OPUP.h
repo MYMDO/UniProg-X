@@ -84,6 +84,7 @@ private:
 
   State state;
   uint8_t rxBuffer[OPUP_MAX_PAYLOAD + 16]; // + header/crc
+  uint8_t txBuf[OPUP_MAX_PAYLOAD];         // static response buffer (off stack)
   uint16_t rxIndex;
   uint16_t payloadLen;
 
@@ -97,6 +98,7 @@ private:
   void (*hookStatus)(uint8_t);
 
   void processPacket();
+  uint32_t crc32Update(uint32_t crc, const uint8_t *data, size_t len);
   uint32_t calculateCRC32(const uint8_t *data, size_t len);
 };
 

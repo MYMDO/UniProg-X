@@ -100,13 +100,11 @@ void OPUP::processPacket() {
 
   if (driver) {
     uint8_t *payload = &rxBuffer[6];
-    // Allocate max response buffer (can be optimized later)
-    uint8_t respBuffer[OPUP_MAX_PAYLOAD];
     uint16_t respLen = 0;
 
-    if (driver->handleCommand(currentCmd, payload, payloadLen, respBuffer,
+    if (driver->handleCommand(currentCmd, payload, payloadLen, txBuf,
                               respLen)) {
-      sendResponse(currentCmd, currentSeq, respBuffer, respLen);
+      sendResponse(currentCmd, currentSeq, txBuf, respLen);
       if (hookStatus)
         hookStatus(OPUP_RESULT_SUCCESS);
     } else {
@@ -137,14 +135,13 @@ void OPUP::sendResponse(uint8_t cmd, uint8_t seq, uint8_t *data, uint16_t len,
   header[4] = len & 0xFF;
   header[5] = (len >> 8) & 0xFF;
 
-  // Calculate CRC32 over header + payload
-  uint8_t *crcBuffer = new uint8_t[6 + len];
-  memcpy(crcBuffer, header, 6);
+  // Streaming CRC32 over header + payload (no heap allocation)
+  uint32_t crc = 0xFFFFFFFF;
+  crc = crc32Update(crc, header, 6);
   if (len > 0 && data != nullptr) {
-    memcpy(crcBuffer + 6, data, len);
+    crc = crc32Update(crc, data, len);
   }
-  uint32_t crc = calculateCRC32(crcBuffer, 6 + len);
-  delete[] crcBuffer;
+  crc ^= 0xFFFFFFFF;
 
   // Send header + payload + CRC
   Serial.write(header, 6);
@@ -172,8 +169,8 @@ void OPUP::sendError(uint8_t seq, uint8_t errorCode, const char *msg) {
   sendResponse(currentCmd, seq, payload, len, true);
 }
 
-// CRC32 Implementation (IEEE 802.3 polynomial)
-uint32_t OPUP::calculateCRC32(const uint8_t *data, size_t len) {
+// CRC32 Implementation (IEEE 802.3 reflected polynomial 0xEDB88320)
+uint32_t OPUP::crc32Update(uint32_t crc, const uint8_t *data, size_t len) {
   static const uint32_t crc32_table[256] = {
       0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f,
       0xe963a535, 0x9e6495a3, 0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988,
@@ -219,10 +216,13 @@ uint32_t OPUP::calculateCRC32(const uint8_t *data, size_t len) {
       0x54de5729, 0x23d967bf, 0xb3667a2e, 0xc4614ab8, 0x5d681b02, 0x2a6f2b94,
       0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d};
 
-  uint32_t crc = 0xFFFFFFFF;
   for (size_t i = 0; i < len; i++) {
     uint8_t index = (crc ^ data[i]) & 0xFF;
     crc = (crc >> 8) ^ crc32_table[index];
   }
-  return crc ^ 0xFFFFFFFF;
+  return crc;
+}
+
+uint32_t OPUP::calculateCRC32(const uint8_t *data, size_t len) {
+  return crc32Update(0xFFFFFFFF, data, len) ^ 0xFFFFFFFF;
 }
