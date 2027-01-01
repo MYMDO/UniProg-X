@@ -1,6 +1,7 @@
 #include "Board.h"
 #include "Logger.h"
 
+#include "flash_bus.h"
 #include "i2c_driver.h"
 #include "isp_driver.h"
 #include "led_driver.h"
@@ -19,10 +20,13 @@
 // Define Trace Tag
 #define TAG "MAIN"
 
+// Shared flash bus pin owner (GP16..GP22)
+FlashBus flashBus;
+
 // Global Hardware Drivers
 I2CDriver i2c;
-SPIDriver spi;
-QSPIDriver qspi;
+SPIDriver spi(flashBus);
+QSPIDriver qspi(flashBus);
 ISPDriver isp;
 SWDDriver swd;
 LEDDriver led;
@@ -37,6 +41,11 @@ OPUP_SPI opup_spi(spi);
 OPUP_QSPI opup_qspi(qspi);
 OPUP_ISP opup_isp(isp);
 OPUP_SWD opup_swd(swd);
+
+static void opupActivityHook(bool on) { led.setActivity(on); }
+static void opupStatusHook(uint8_t result) {
+  led.setStatus(result == OPUP_RESULT_SUCCESS ? STATUS_SUCCESS : STATUS_ERROR);
+}
 
 void setup() {
   // Initialize Logging (Serial)
@@ -53,6 +62,7 @@ void setup() {
   LOG_INFO(TAG, "LED Driver Initialized");
 
   // Initialize Communication Drivers
+  flashBus.begin();
   i2c.begin();
   spi.begin();
   qspi.begin();
@@ -79,6 +89,9 @@ void setup() {
 
   // STM32 SWD: 0x40 - 0x4F
   opup.registerDriver(0x40, 0x4F, &opup_swd);
+
+  // LED feedback hooks
+  opup.setHooks(opupActivityHook, opupStatusHook);
 
   // Start Protocol Handler
   opup.begin();

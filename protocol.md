@@ -54,9 +54,11 @@ Commands are organized by functional groups:
 |-------------|----------------|--------------------------------|
 | 0x01-0x0F   | System         | System-level commands          |
 | 0x10-0x1F   | I2C            | I2C EEPROM operations          |
-| 0x20-0x2F   | SPI            | SPI Flash operations           |
+| 0x20-0x24   | SPI            | Standard SPI Flash operations  |
+| 0x25-0x2F   | QSPI           | Extended Dual/Quad SPI Flash   |
 | 0x30-0x3F   | AVR ISP        | AVR microcontroller programming|
 | 0x40-0x4F   | SWD            | STM32 SWD operations           |
+| 0x50        | Bootloader     | Bootloader entry (reserved)    |
 
 ## 5. System Commands (0x01 - 0x0F)
 
@@ -67,9 +69,9 @@ Commands are organized by functional groups:
 
 ### 0x02: SYS_GET_CAPS
 - **Request**: Empty payload
-- **Response**: JSON string or binary capability structure
-  - Example: `{"fw":"1.0","proto":"opup","drivers":["i2c","spi","isp","swd"]}`
-- **Description**: Query device capabilities and firmware version
+- **Response**: JSON string describing device capabilities
+  - Format: `{"proto":"opup","ver":"2.0","caps":["i2c","spi","isp","swd"]}`
+- **Description**: Query device capabilities and protocol version
 
 ### 0x03: SYS_GET_STATUS
 - **Request**: Empty payload
@@ -81,8 +83,18 @@ Commands are organized by functional groups:
 
 ### 0x04: SYS_RESET
 - **Request**: `[0xDE, 0xAD]` (safety confirmation bytes)
-- **Response**: ACK before device resets
+- **Response**: Reserved (not currently implemented in firmware; returns `0x07 CMD_FAILED`)
 - **Description**: Perform soft reset
+
+### 0x05: SYS_GPIO_TEST
+- **Request**: Empty payload
+- **Response**: `[CS:1][SCK:1][MOSI:1][MISO:1][IO2:1][IO3:1]` (GP17, GP18, GP19, GP16, GP21, GP22)
+- **Description**: Read SPI/QSPI GPIO logic states without changing pin modes
+
+### 0x50: BOOTLOADER
+- **Request**: Empty payload
+- **Response**: Empty ACK (currently a stub in firmware; does not trigger reboot yet)
+- **Description**: Enter RP2040 USB bootloader mode (reserved)
 
 ## 6. I2C Commands (0x10 - 0x1F)
 
@@ -107,28 +119,28 @@ Commands are organized by functional groups:
 - **Response**: Empty (success) or error
 - **Description**: Write data to I2C device
 
-## 7. SPI Commands (0x20 - 0x2F)
+## 7. SPI Commands (0x20 - 0x24)
 
-### 0x20: SPI_CONFIG
+### 0x20: SPI_SCAN
+- **Request**: Empty payload
+- **Response**: `[Count:1][Mfg:1][Dev_H:1][Dev_L:1]` (or `[0][Raw0][Raw1][Raw2][Raw3]` when no chip is found)
+  - `Count`: Number of detected chips (0 or 1)
+  - `Mfg`: Manufacturer ID (JEDEC)
+  - `Dev_H`, `Dev_L`: Memory type and capacity bytes from `0x9F`
+- **Description**: Scan for SPI Flash using JEDEC ID (0x9F)
+
+### 0x21: SPI_CONFIG
 - **Request**: `[Mode:1][Speed:4]`
   - `Mode`: SPI mode (0-3)
   - `Speed`: Clock frequency in Hz (uint32, LE)
-- **Response**: Empty (success) or error
+- **Response**: `[Status:1]` (1=success, 0=invalid length)
 - **Description**: Configure SPI bus parameters
 
-### 0x21: SPI_XFER
+### 0x22: SPI_XFER
 - **Request**: `[Data...]`
-  - `Data`: Bytes to transfer
+  - `Data`: Bytes to transfer (max 4096)
 - **Response**: `[Data...]` (same length as request)
 - **Description**: Full-duplex SPI transfer
-
-### 0x22: SPI_SCAN
-- **Request**: Empty payload
-- **Response**: `[Count:1][Mfg:1][Dev_L:1][Dev_H:1]`
-  - `Count`: Number of detected chips (0 or 1)
-  - `Mfg`: Manufacturer ID (JEDEC)
-  - `Dev`: Device ID (uint16, LE)
-- **Description**: Scan for SPI Flash using JEDEC ID (0x9F)
 
 ## 7.1 QSPI Commands (0x25 - 0x29)
 
@@ -152,11 +164,11 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 
 ### 0x26: QSPI_READ
 - **Request**: `[Cmd:1][AddrLen:1][Addr:3-4][DummyCycles:1][ReadLen:2]`
-  - `Cmd`: Flash read command (e.g., 0x03, 0x0B, 0x3B, 0x6B, 0xEB)
-  - `AddrLen`: Address length (3 or 4 bytes)
+  - `Cmd`: Flash read command (e.g., 0x03, 0x0B, 0x13, 0x0C, 0x3B, 0x6B, 0xEB)
+  - `AddrLen`: Address length (3 or 4 bytes; other values are rejected)
   - `Addr`: Address (little-endian)
   - `DummyCycles`: Number of dummy clock cycles
-  - `ReadLen`: Bytes to read (uint16, LE)
+  - `ReadLen`: Bytes to read (uint16, LE, max 4096)
 - **Response**: `[Data:N]`
 - **Description**: Read data using current QSPI mode
 
@@ -170,9 +182,14 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 - **Description**: Write data using current QSPI mode
 
 ### 0x28: QSPI_FAST_READ
-- **Request**: `[Addr:3][PageCount:1]`
-  - `Addr`: 24-bit start address
+- **Request (3-byte address, len=4)**: `[Addr:3][PageCount:1]`
+  - `Addr`: 24-bit start address (little-endian)
   - `PageCount`: Number of 256-byte pages to read (max 16)
+  - Opcodes by mode: Standard `0x0B` (dummy 8), Dual Out `0x3B` (8), Dual I/O `0xBB` (4), Quad Out `0x6B` (8), Quad I/O `0xEB` (6), QPI `0xEB` (6)
+- **Request (4-byte address, len>=5)**: `[Addr:4][PageCount:1]`
+  - `Addr`: 32-bit start address (little-endian)
+  - `PageCount`: Number of 256-byte pages to read (max 16)
+  - Opcodes by mode: Standard `0x0C` (dummy 8), Dual Out `0x3C` (8), Dual I/O `0xBC` (4), Quad Out `0x6C` (8), Quad I/O `0xEC` (6); QPI returns error
 - **Response**: `[Data:256*PageCount]`
 - **Description**: Optimized page read using mode-appropriate fast read command
 
@@ -188,7 +205,7 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 
 ### 0x30: ISP_ENTER
 - **Request**: Empty payload
-- **Response**: `[Success:1]` (1=entered, 0=failed)
+- **Response**: Empty ACK on success, or error (`0x07 CMD_FAILED`) on failure
 - **Description**: Enter AVR programming mode
 
 ### 0x31: ISP_XFER
@@ -203,16 +220,18 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 
 ## 9. SWD Commands (0x40 - 0x4F)
 
+> **Status:** Not implemented in firmware. All commands below currently return error `0x08` (`NOT_IMPLEMENTED`) with message `"Not implemented"`.
+
 ### 0x40: SWD_INIT
 - **Request**: Empty payload
-- **Response**: `[IDCODE:4]` (uint32, LE)
+- **Response**: Planned `[IDCODE:4]` (uint32, LE); currently returns `0x08 NOT_IMPLEMENTED`
 - **Description**: Initialize SWD and read target IDCODE
 
 ### 0x41: SWD_READ
 - **Request**: `[AP/DP:1][Addr:4]`
   - `AP/DP`: 0=DP, 1=AP
   - `Addr`: Register address (uint32, LE)
-- **Response**: `[Data:4]` (uint32, LE)
+- **Response**: Planned `[Data:4]` (uint32, LE); currently returns `0x08 NOT_IMPLEMENTED`
 - **Description**: Read SWD AP or DP register
 
 ### 0x42: SWD_WRITE
@@ -220,7 +239,7 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
   - `AP/DP`: 0=DP, 1=AP
   - `Addr`: Register address (uint32, LE)
   - `Data`: Data to write (uint32, LE)
-- **Response**: Empty (success) or error
+- **Response**: Planned empty (success); currently returns `0x08 NOT_IMPLEMENTED`
 - **Description**: Write SWD AP or DP register
 
 ## 10. Error Handling
@@ -240,11 +259,15 @@ When an error occurs, the device responds with:
 | 0x04 | NACK          | I2C NACK received                  |
 | 0x05 | BUSY          | Device is busy                     |
 | 0x06 | INVALID_LEN   | Invalid payload length             |
+| 0x07 | CMD_FAILED    | Command failed in driver           |
+| 0x08 | NOT_IMPLEMENTED | Command is not implemented       |
 
 ## 11. CRC32 Calculation
 
-OPUP uses CRC32 with polynomial `0x04C11DB7`:
+OPUP uses standard IEEE 802.3 CRC-32 (LSB-first / reflected):
+- Normal polynomial: `0x04C11DB7` (reflected: `0xEDB88320`)
 - Initial value: `0xFFFFFFFF`
+- Reflected input/output: yes
 - XOR out: `0xFFFFFFFF`
 - Computed over: SOF + SEQ + CMD + FLAGS + LEN + DATA
 - Byte order: Little-endian (LSB first)
@@ -254,7 +277,8 @@ OPUP uses CRC32 with polynomial `0x04C11DB7`:
 - Each request increments the sequence number (0-255, rolls over)
 - Response must use the same sequence number as the request
 - Client uses sequence numbers to match responses to requests
-- Timeout: 2000ms (client-side)
+- Command timeout: 4000ms (client-side)
+- RX inter-byte timeout: 100ms (firmware parser resets to `WAIT_SOF` silently)
 
 ## 13. Example Packet
 
@@ -271,7 +295,7 @@ A5 01 10 00 00 00 D1 5F 6A 95
 
 **Response (0 devices found):**
 ```
-A5 01 10 01 01 00 00 E6 35 A8 94
+A5 01 10 01 01 00 00 C2 6A 3D 9A
 │  │  │  │  └──┴─ LEN (0x0001)
 │  │  │  └─────── FLAGS (0x01 = Response, success)
 │  │  └────────── CMD (0x10 = I2C_SCAN)

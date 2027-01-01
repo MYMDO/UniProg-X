@@ -1,4 +1,5 @@
 #pragma once
+#include "flash_bus.h"
 #include <Arduino.h>
 #include <stdint.h>
 
@@ -32,7 +33,7 @@ public:
   /**
    * @brief Initialize QSPI driver and configure GPIO pins
    */
-  QSPIDriver(); // Constructor
+  explicit QSPIDriver(FlashBus &bus); // Constructor
   void begin();
 
   /**
@@ -46,6 +47,13 @@ public:
    * @return Current QSPIMode
    */
   QSPIMode getMode() const { return _mode; }
+
+  /**
+   * @brief Fast 1-bit read using hardware SPI0 block transfer (24 MHz).
+   * Only valid when mode is STANDARD and dummyCycles is a multiple of 8.
+   */
+  void readStandardHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                      uint8_t dummyCycles, uint8_t *data, uint32_t len);
 
   /**
    * @brief Send command byte (respects current mode)
@@ -122,6 +130,7 @@ public:
   void setQuadMode();
 
 private:
+  FlashBus &_bus;
   QSPIMode _mode = QSPIMode::STANDARD;
   uint32_t _clockDelay = 0; // For timing control
 

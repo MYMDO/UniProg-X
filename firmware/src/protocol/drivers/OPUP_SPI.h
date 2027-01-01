@@ -51,6 +51,10 @@ public:
       return true;
     }
     case OpupCmd::SPI_XFER: {
+      if (len > OPUP_MAX_PAYLOAD) {
+        respLen = 0;
+        return false;
+      }
       // Copy payload to response buffer
       memcpy(respData, payload, len);
       // Use hardware SPI with correct CS pin

@@ -8,8 +8,21 @@ import serial
 import struct
 import sys
 import argparse
+import hashlib
 import time
+import zlib
 from typing import Optional, Tuple, List
+
+from flash_addr import (
+    AddressingPlan,
+    SfdpInfo,
+    align_addr,
+    build_erase_cmd,
+    build_pp_payload,
+    capacity_from_jedec,
+    choose_addressing,
+    parse_sfdp,
+)
 
 # OPUP Protocol Constants
 OPUP_SOF = 0xA5
@@ -46,34 +59,23 @@ class OpupCmd:
     SWD_READ = 0x41
     SWD_WRITE = 0x42
 
-# CRC32 Table (same as in protocol)
-CRC32_TABLE = []
-
 def init_crc32_table():
-    global CRC32_TABLE
-    for i in range(256):
-        crc = i
-        for _ in range(8):
-            if crc & 1:
-                crc = (crc >> 1) ^ 0xEDB88320
-            else:
-                crc >>= 1
-        CRC32_TABLE.append(crc)
+    """Kept for backwards compatibility; calculate_crc32 now uses zlib.crc32."""
+    return None
 
 def calculate_crc32(data: bytes) -> int:
-    crc = 0xFFFFFFFF
-    for byte in data:
-        crc = CRC32_TABLE[(crc ^ byte) & 0xFF] ^ (crc >> 8)
-    return crc ^ 0xFFFFFFFF
+    return zlib.crc32(data) & 0xFFFFFFFF
 
 class OPUPClient:
-    def __init__(self, port: str, baudrate: int = 115200, timeout: float = 2.0):
+    def __init__(self, port: str, baudrate: int = 115200, timeout: float = 4.0,
+                 verbose: bool = False):
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
+        self.verbose = verbose
         self.serial: Optional[serial.Serial] = None
         self.seq = 0
-        init_crc32_table()
+        self._addr_info: Optional[dict] = None
     
     def connect(self):
         """Connect to UniProg-X"""
@@ -98,7 +100,7 @@ class OPUPClient:
             self.serial.close()
             self.serial = None
     
-    def send_command(self, cmd: int, payload: bytes = b'') -> Tuple[bool, bytes]:
+    def send_command(self, cmd: int, payload: bytes = b'', quiet: bool = False) -> Tuple[bool, bytes]:
         """Send OPUP command and receive response"""
         if not self.serial:
             return False, b''
@@ -121,7 +123,8 @@ class OPUPClient:
         
         # Send
         self.serial.write(packet)
-        print(f"TX: {packet.hex(' ')}")
+        if not quiet:
+            print(f"TX: {packet.hex(' ')}")
         
         # Receive response
         try:
@@ -151,7 +154,8 @@ class OPUPClient:
             full_rx = rx_header + rx_payload
             calc_crc = calculate_crc32(full_rx)
             
-            print(f"RX: {(rx_header + rx_payload + rx_crc_bytes).hex(' ')}")
+            if not quiet:
+                print(f"RX: {(rx_header + rx_payload + rx_crc_bytes).hex(' ')}")
             
             if rx_crc != calc_crc:
                 print(f"✗ CRC mismatch: RX=0x{rx_crc:08x} CALC=0x{calc_crc:08x}")
@@ -181,14 +185,15 @@ class OPUPClient:
     def get_status(self):
         """Get device status"""
         ok, payload = self.send_command(OpupCmd.SYS_GET_STATUS)
-        if ok and len(payload) >= 9:
+        if ok and len(payload) >= 5:
             status = payload[0]
             uptime = struct.unpack('<I', payload[1:5])[0]
-            free_ram = struct.unpack('<I', payload[5:9])[0]
             status_str = ['Idle', 'Busy', 'Error'][status] if status < 3 else 'Unknown'
             print(f"Status: {status_str}")
             print(f"Uptime: {uptime}ms ({uptime/1000:.1f}s)")
-            print(f"Free RAM: {free_ram} bytes")
+            if len(payload) >= 9:
+                free_ram = struct.unpack('<I', payload[5:9])[0]
+                print(f"Free RAM: {free_ram} bytes")
             return True
         return False
     
@@ -291,7 +296,8 @@ class OPUPClient:
         print("✗ Failed to set QSPI mode")
         return False
     
-    def qspi_read(self, cmd: int, addr: int, addr_len: int, dummy: int, read_len: int) -> bytes:
+    def qspi_read(self, cmd: int, addr: int, addr_len: int, dummy: int, read_len: int,
+                  quiet: bool = False) -> bytes:
         """QSPI read operation"""
         # Build payload: [Cmd:1][AddrLen:1][Addr:3-4][DummyCycles:1][ReadLen:2]
         # Firmware expects address in Little-Endian
@@ -302,9 +308,10 @@ class OPUPClient:
         payload += bytes([dummy])
         payload += bytes([read_len & 0xFF, (read_len >> 8) & 0xFF])
         
-        ok, data = self.send_command(OpupCmd.QSPI_READ, payload)
+        ok, data = self.send_command(OpupCmd.QSPI_READ, payload, quiet=quiet)
         if ok:
-            print(f"✓ QSPI read {read_len} bytes from 0x{addr:06X}")
+            if not quiet:
+                print(f"✓ QSPI read {read_len} bytes from 0x{addr:06X}")
             return data
         print("✗ QSPI read failed")
         return b''
@@ -488,13 +495,125 @@ class OPUPClient:
         print("✗ Write Enable failed")
         return False
     
+    def detect_addressing(self, force: bool = False) -> dict:
+        """Detect JEDEC ID, capacity, SFDP info, and select addressing plan."""
+        if self._addr_info is not None and not force:
+            return self._addr_info
+
+        self.qspi_set_mode(0)
+        jedec = self.qspi_cmd(0x9F, b'\x00\x00\x00')
+        if not jedec or len(jedec) < 3 or jedec[0] in (0x00, 0xFF):
+            raise RuntimeError("No valid SPI flash JEDEC ID detected")
+
+        mfr, mem_type, cap_code = jedec[0], jedec[1], jedec[2]
+        jedec_cap = capacity_from_jedec(mfr, mem_type, cap_code)
+
+        sfdp_blob = self.qspi_read(0x5A, 0, 3, 8, 256)
+        sfdp_info: Optional[SfdpInfo] = parse_sfdp(sfdp_blob) if sfdp_blob else None
+
+        if sfdp_info is not None and sfdp_info.density_bytes is not None:
+            capacity = sfdp_info.density_bytes
+            cap_source = "SFDP"
+        elif jedec_cap is not None:
+            capacity = jedec_cap
+            cap_source = "JEDEC"
+        else:
+            capacity = None
+            cap_source = "unknown"
+
+        plan = choose_addressing(capacity, sfdp_info, mfr)
+        info = {
+            "mfr": mfr,
+            "mem_type": mem_type,
+            "cap_code": cap_code,
+            "capacity": capacity,
+            "capacity_source": cap_source,
+            "sfdp": sfdp_info,
+            "plan": plan,
+        }
+        self._addr_info = info
+        return info
+
+    def _check_bounds(self, addr: int, length: int, info: dict):
+        if addr < 0 or length < 0:
+            raise ValueError(f"Negative address/length: addr={addr}, len={length}")
+        capacity = info.get("capacity")
+        if capacity is not None and (addr + length) > capacity:
+            raise ValueError(
+                f"Range 0x{addr:X}..0x{addr + length:X} exceeds flash capacity "
+                f"0x{capacity:X} ({capacity // (1024 * 1024)} MiB)"
+            )
+
+    def _enter_b7_if_needed(self, plan: AddressingPlan):
+        if plan.use_b7_wrap:
+            self.qspi_cmd(0x06, b'')  # WREN
+            self.qspi_cmd(0xB7, b'')  # Enter 4-Byte Address Mode
+
+    def _exit_b7_if_needed(self, plan: AddressingPlan):
+        if plan.use_b7_wrap:
+            self.qspi_cmd(0xE9, b'')  # Exit 4-Byte Address Mode
+
+    def flash_info(self) -> dict:
+        """Read-only: print JEDEC ID, capacity, source, and selected addressing mode."""
+        info = self.detect_addressing(force=True)
+        cap = info["capacity"]
+        cap_str = f"{cap // (1024 * 1024)} MiB ({cap} bytes)" if cap else "unknown"
+        plan: AddressingPlan = info["plan"]
+        print(f"JEDEC ID: 0x{info['mfr']:02X} 0x{info['mem_type']:02X} 0x{info['cap_code']:02X}")
+        print(f"Capacity: {cap_str} (source: {info['capacity_source']})")
+        print(f"SFDP:     {'yes' if info['sfdp'] is not None else 'no'}")
+        print(f"Mode:     {plan.mode} (addr_len={plan.addr_len}, b7_wrap={plan.use_b7_wrap})")
+        return info
+
+    def flash_dump(self, addr: int, length: int, out_path: str) -> str:
+        """Read-only: dump flash range to file in 4096-byte chunks and print sha256."""
+        info = self.detect_addressing()
+        self._check_bounds(addr, length, info)
+        plan: AddressingPlan = info["plan"]
+
+        h = hashlib.sha256()
+        remaining = length
+        cur = addr
+        chunk_max = 4096
+        self.qspi_set_mode(0)
+        self._enter_b7_if_needed(plan)
+        try:
+            with open(out_path, "wb") as f:
+                while remaining > 0:
+                    n = min(remaining, chunk_max)
+                    data = self.qspi_read(
+                        plan.opcodes["read"], cur, plan.addr_len, 0, n,
+                        quiet=not self.verbose
+                    )
+                    if len(data) != n:
+                        raise RuntimeError(
+                            f"Short read at 0x{cur:X}: expected {n}, got {len(data)}"
+                        )
+                    f.write(data)
+                    h.update(data)
+                    cur += n
+                    remaining -= n
+        finally:
+            self._exit_b7_if_needed(plan)
+
+        digest = h.hexdigest()
+        print(f"✓ Dumped {length} bytes from 0x{addr:X} to {out_path}")
+        print(f"SHA256: {digest}")
+        return digest
+
     def flash_read(self, addr: int, length: int, show_data: bool = True) -> bytes:
-        """Read data from flash using current mode"""
+        """Read data from flash using detected addressing mode"""
+        info = self.detect_addressing()
+        self._check_bounds(addr, length, info)
+        plan: AddressingPlan = info["plan"]
+
         self.qspi_set_mode(0)  # Use standard mode for reliability
-        
-        # Use normal read (0x03) - works in all modes
-        data = self.qspi_read(0x03, addr, 3, 0, length)
-        
+        self._enter_b7_if_needed(plan)
+        try:
+            data = self.qspi_read(plan.opcodes["read"], addr, plan.addr_len, 0, length)
+        finally:
+            self._exit_b7_if_needed(plan)
+
         if show_data and data:
             print(f"✓ Read {len(data)} bytes from 0x{addr:06X}")
             # Show hex dump (first 64 bytes)
@@ -504,26 +623,29 @@ class OPUPClient:
                 print(f"  {addr+i:06X}: {hex_str:<48} {ascii_str}")
             if len(data) > 64:
                 print(f"  ... ({len(data) - 64} more bytes)")
-        
+
         return data
     
     def flash_erase_sector(self, addr: int) -> bool:
         """Erase 4KB sector"""
+        info = self.detect_addressing()
+        sector_addr = align_addr(addr, 4096)
+        self._check_bounds(sector_addr, 4096, info)
+        plan: AddressingPlan = info["plan"]
+
         self.qspi_set_mode(0)  # Standard mode
-        sector_addr = addr & 0xFFF000  # Align to 4KB boundary
-        
         print(f"Erasing sector at 0x{sector_addr:06X} (4KB)...")
-        
+
         if not self.flash_write_enable():
             return False
-        
-        # Sector Erase (0x20) with 24-bit address
-        self.qspi_cmd(0x20, bytes([
-            (sector_addr >> 16) & 0xFF,
-            (sector_addr >> 8) & 0xFF,
-            sector_addr & 0xFF
-        ]))
-        
+
+        cmd, addr_bytes = build_erase_cmd(plan, sector_addr, "sector")
+        self._enter_b7_if_needed(plan)
+        try:
+            self.qspi_cmd(cmd, addr_bytes)
+        finally:
+            self._exit_b7_if_needed(plan)
+
         # Wait for erase to complete (typically 45-400ms)
         if self.flash_wait_busy(10000):  # 10 second timeout
             print(f"✓ Sector erased at 0x{sector_addr:06X}")
@@ -532,26 +654,26 @@ class OPUPClient:
     
     def flash_erase_block(self, addr: int, size_kb: int = 64) -> bool:
         """Erase 32KB or 64KB block"""
+        info = self.detect_addressing()
+        erase_type = "block32" if size_kb == 32 else "block64"
+        block_size = 32768 if size_kb == 32 else 65536
+        block_addr = align_addr(addr, block_size)
+        self._check_bounds(block_addr, block_size, info)
+        plan: AddressingPlan = info["plan"]
+
         self.qspi_set_mode(0)
-        
-        if size_kb == 32:
-            block_addr = addr & 0xFF8000  # Align to 32KB
-            cmd = 0x52
-        else:
-            block_addr = addr & 0xFF0000  # Align to 64KB
-            cmd = 0xD8
-        
         print(f"Erasing {size_kb}KB block at 0x{block_addr:06X}...")
-        
+
         if not self.flash_write_enable():
             return False
-        
-        self.qspi_cmd(cmd, bytes([
-            (block_addr >> 16) & 0xFF,
-            (block_addr >> 8) & 0xFF,
-            block_addr & 0xFF
-        ]))
-        
+
+        cmd, addr_bytes = build_erase_cmd(plan, block_addr, erase_type)
+        self._enter_b7_if_needed(plan)
+        try:
+            self.qspi_cmd(cmd, addr_bytes)
+        finally:
+            self._exit_b7_if_needed(plan)
+
         if self.flash_wait_busy(30000):  # 30 second timeout
             print(f"✓ {size_kb}KB block erased at 0x{block_addr:06X}")
             return True
@@ -575,33 +697,30 @@ class OPUPClient:
     
     def flash_write_page(self, addr: int, data: bytes) -> bool:
         """Write up to 256 bytes (one page)"""
-        self.qspi_set_mode(0)  # Standard mode for write
-        
+        info = self.detect_addressing()
         if len(data) > 256:
             data = data[:256]
-        
-        # Use actual address, not page-aligned (allows partial page writes)
+        self._check_bounds(addr, len(data), info)
+        plan: AddressingPlan = info["plan"]
+
+        self.qspi_set_mode(0)  # Standard mode for write
         write_addr = addr
-        
+
         if not self.flash_write_enable():
             return False
-        
-        # Use QSPI_WRITE (0x27) which supports larger payloads
-        # Format: [Cmd:1][AddrLen:1][Addr:3 (Little-Endian)][Data:N]
-        # Firmware expects address Little-Endian
-        payload = bytes([
-            0x02,  # Page Program command
-            3,     # Address length = 3 bytes
-            write_addr & 0xFF,          # LSB first
-            (write_addr >> 8) & 0xFF,
-            (write_addr >> 16) & 0xFF   # MSB last
-        ]) + data
-        
-        ok, _ = self.send_command(OpupCmd.QSPI_WRITE, payload)
+
+        # Format: [Cmd:1][AddrLen:1][Addr:3-4 (Little-Endian)][Data:N]
+        payload = build_pp_payload(plan, write_addr, data)
+        self._enter_b7_if_needed(plan)
+        try:
+            ok, _ = self.send_command(OpupCmd.QSPI_WRITE, payload)
+        finally:
+            self._exit_b7_if_needed(plan)
+
         if not ok:
             print("✗ QSPI_WRITE failed")
             return False
-        
+
         if self.flash_wait_busy(5000):  # 5 second timeout (typ 0.4-3ms)
             print(f"✓ Wrote {len(data)} bytes at 0x{write_addr:06X}")
             return True
@@ -888,8 +1007,8 @@ Examples:
                         help='Serial port (default: /dev/ttyACM0)')
     parser.add_argument('-b', '--baud', type=int, default=115200,
                         help='Baud rate (default: 115200)')
-    parser.add_argument('-t', '--timeout', type=float, default=2.0,
-                        help='Timeout in seconds (default: 2.0)')
+    parser.add_argument('-t', '--timeout', type=float, default=4.0,
+                        help='Timeout in seconds (default: 4.0)')
     parser.add_argument('-v', '--verbose', action='store_true',
                         help='Verbose output')
     parser.add_argument('command', nargs='?', default='ping',
@@ -898,7 +1017,7 @@ Examples:
     
     args = parser.parse_args()
     
-    client = OPUPClient(args.port, args.baud, args.timeout)
+    client = OPUPClient(args.port, args.baud, args.timeout, verbose=args.verbose)
     
     if not client.connect():
         sys.exit(1)
@@ -1000,6 +1119,19 @@ Examples:
         elif cmd == 'qspi-status':
             client.qspi_read_status()
         
+        elif cmd == 'flash-info':
+            client.flash_info()
+
+        elif cmd == 'flash-dump':
+            if len(args.args) < 3:
+                print("Usage: flash-dump <addr> <len> <file>")
+                print("Example: flash-dump 0x000000 1048576 dump1.bin")
+            else:
+                addr = int(args.args[0], 0)
+                length = int(args.args[1], 0)
+                out_path = args.args[2]
+                client.flash_dump(addr, length, out_path)
+
         elif cmd == 'flash-read':
             if len(args.args) < 1:
                 print("Usage: flash-read <addr> [length]")

@@ -9,11 +9,27 @@
 // Protocol Constants
 #define OPUP_SOF 0xA5
 #define OPUP_MAX_PAYLOAD 4096
+#define OPUP_RX_TIMEOUT_MS 100
 
 // Flags
 #define OPUP_FLAG_RESP 0x01
 #define OPUP_FLAG_ERROR 0x02
 #define OPUP_FLAG_ASYNC 0x04
+
+// Error codes
+#define OPUP_ERR_UNKNOWN 0x00
+#define OPUP_ERR_INVALID_CMD 0x01
+#define OPUP_ERR_CRC 0x02
+#define OPUP_ERR_TIMEOUT 0x03
+#define OPUP_ERR_NACK 0x04
+#define OPUP_ERR_BUSY 0x05
+#define OPUP_ERR_INVALID_LEN 0x06
+#define OPUP_ERR_CMD_FAILED 0x07
+#define OPUP_ERR_NOT_IMPL 0x08
+
+// Result codes passed to the status hook
+#define OPUP_RESULT_SUCCESS 0
+#define OPUP_RESULT_ERROR 1
 
 // Commands
 enum OpupCmd : uint8_t {
@@ -63,6 +79,9 @@ public:
   void begin();
   void update();
 
+  // Optional callbacks (LED feedback); default: none
+  void setHooks(void (*activity)(bool), void (*status)(uint8_t));
+
   // Send a response packet
   void sendResponse(uint8_t cmd, uint8_t seq, uint8_t *data, uint16_t len,
                     bool error = false);
@@ -77,8 +96,10 @@ private:
 
   State state;
   uint8_t rxBuffer[OPUP_MAX_PAYLOAD + 16]; // + header/crc
+  uint8_t txBuf[OPUP_MAX_PAYLOAD];         // static response buffer (off stack)
   uint16_t rxIndex;
   uint16_t payloadLen;
+  uint32_t lastRxTime;
 
   // Header fields
   uint8_t currentSeq;
@@ -86,8 +107,13 @@ private:
   uint8_t currentFlags;
 
   OPUPRegistry registry;
+  void (*hookActivity)(bool);
+  void (*hookStatus)(uint8_t);
 
+  bool feedByte(uint8_t byte);
+  void resyncFromBuffer(size_t startOffset, size_t totalLen);
   void processPacket();
+  uint32_t crc32Update(uint32_t crc, const uint8_t *data, size_t len);
   uint32_t calculateCRC32(const uint8_t *data, size_t len);
 };
 

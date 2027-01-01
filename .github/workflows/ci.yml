@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - dev
+      - master
+      - main
+  pull_request:
+    branches:
+      - master
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Firmware OPUP Host Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run OPUP host tests (ASan + UBSan)
+        run: make -C firmware/test/host SANITIZE='-fsanitize=address,undefined' test
+
+  cli-tests:
+    name: CLI Tests & Protocol Vectors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CLI dependencies
+        run: pip install -r cli/requirements.txt
+      - name: Run CLI unit tests
+        run: python -m unittest discover -s cli/tests -v
+      - name: Verify CRC32 examples in protocol.md
+        run: |
+          python - <<'EOF'
+          import re, struct, zlib
+          text = open("protocol.md").read()
+          sec = text.split("## 13. Example Packet")[1].split("## 14.")[0]
+          blocks = re.findall(r"```\n([0-9A-F ]+)\n", sec)
+          assert len(blocks) == 2, f"Expected 2 examples, got {len(blocks)}"
+          for idx, blk in enumerate(blocks, 1):
+              raw = bytes.fromhex(blk)
+              body, crc_bytes = raw[:-4], raw[-4:]
+              calc = zlib.crc32(body) & 0xFFFFFFFF
+              rx = struct.unpack("<I", crc_bytes)[0]
+              print(f"Example {idx}: calc={calc:08X} rx={rx:08X}")
+              assert calc == rx
+          EOF
+
+  web-tests:
+    name: Web Client Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web-client/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  firmware-build:
+    name: Firmware Build (yd_rp2040)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: ${{ runner.os }}-pio-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Build firmware
+        working-directory: firmware
+        run: pio run -e yd_rp2040
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-yd-rp2040-uf2
+          path: firmware/.pio/build/yd_rp2040/firmware.uf2
+          retention-days: 7

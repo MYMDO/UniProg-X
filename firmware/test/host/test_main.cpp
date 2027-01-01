@@ -1,0 +1,559 @@
+// Host-side unit tests for OPUP protocol core and drivers (no hardware).
+#include "fakes.h"
+#include "../../src/Board.h"
+#include "../../src/flash_bus.h"
+#include "../../src/i2c_driver.h"
+#include "../../src/isp_driver.h"
+#include "../../src/qspi_driver.h"
+#include "../../src/spi_driver.h"
+#include "../../src/swd_driver.h"
+#include "../../src/protocol/OPUP.h"
+#include "../../src/protocol/drivers/OPUP_I2C.h"
+#include "../../src/protocol/drivers/OPUP_ISP.h"
+#include "../../src/protocol/drivers/OPUP_QSPI.h"
+#include "../../src/protocol/drivers/OPUP_SPI.h"
+#include "../../src/protocol/drivers/OPUP_SWD.h"
+#include "../../src/protocol/drivers/OPUP_System.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+uint32_t g_millis = 0;
+uint8_t g_pinMode[32] = {};
+uint8_t g_pinVal[32] = {};
+bool g_spiActive = false;
+HostSPIClass SPI;
+HostSerial Serial;
+HostRP2040 rp2040;
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (cond) {                                                                \
+      g_pass++;                                                                \
+    } else {                                                                   \
+      g_fail++;                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+    }                                                                          \
+  } while (0)
+
+// Independent reference IEEE 802.3 CRC32
+static uint32_t ref_crc32(const uint8_t *data, size_t len) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; b++) {
+      if (crc & 1u)
+        crc = (crc >> 1) ^ 0xEDB88320u;
+      else
+        crc >>= 1;
+    }
+  }
+  return crc ^ 0xFFFFFFFFu;
+}
+
+static std::vector<uint8_t> build_frame(uint8_t seq, uint8_t cmd,
+                                        const std::vector<uint8_t> &payload,
+                                        uint8_t flags = 0x00,
+                                        uint32_t crc_xor = 0) {
+  std::vector<uint8_t> f;
+  f.push_back(OPUP_SOF);
+  f.push_back(seq);
+  f.push_back(cmd);
+  f.push_back(flags);
+  f.push_back((uint8_t)(payload.size() & 0xFF));
+  f.push_back((uint8_t)((payload.size() >> 8) & 0xFF));
+  f.insert(f.end(), payload.begin(), payload.end());
+  uint32_t crc = ref_crc32(f.data(), f.size()) ^ crc_xor;
+  f.push_back((uint8_t)(crc & 0xFF));
+  f.push_back((uint8_t)((crc >> 8) & 0xFF));
+  f.push_back((uint8_t)((crc >> 16) & 0xFF));
+  f.push_back((uint8_t)((crc >> 24) & 0xFF));
+  return f;
+}
+
+struct ParsedFrame {
+  uint8_t seq = 0;
+  uint8_t cmd = 0;
+  uint8_t flags = 0;
+  std::vector<uint8_t> payload;
+  bool crc_ok = false;
+};
+
+static std::vector<ParsedFrame> parse_frames(const std::vector<uint8_t> &buf) {
+  std::vector<ParsedFrame> out;
+  size_t i = 0;
+  while (i + 10 <= buf.size()) {
+    if (buf[i] != OPUP_SOF) {
+      i++;
+      continue;
+    }
+    uint16_t len = (uint16_t)(buf[i + 4] | (buf[i + 5] << 8));
+    if (i + 6 + len + 4 > buf.size())
+      break;
+    ParsedFrame pf;
+    pf.seq = buf[i + 1];
+    pf.cmd = buf[i + 2];
+    pf.flags = buf[i + 3];
+    pf.payload.assign(buf.begin() + i + 6, buf.begin() + i + 6 + len);
+    uint32_t rx_crc = (uint32_t)buf[i + 6 + len] |
+                      ((uint32_t)buf[i + 6 + len + 1] << 8) |
+                      ((uint32_t)buf[i + 6 + len + 2] << 16) |
+                      ((uint32_t)buf[i + 6 + len + 3] << 24);
+    uint32_t calc = ref_crc32(buf.data() + i, 6 + len);
+    pf.crc_ok = (rx_crc == calc);
+    out.push_back(pf);
+    i += 6 + len + 4;
+  }
+  return out;
+}
+
+struct TestEnv {
+  FlashBus bus;
+  I2CDriver i2c;
+  SPIDriver spi{bus};
+  QSPIDriver qspi{bus};
+  ISPDriver isp;
+  SWDDriver swd;
+  OPUP opup;
+  OPUP_System opup_sys;
+  OPUP_I2C opup_i2c{i2c};
+  OPUP_SPI opup_spi{spi};
+  OPUP_QSPI opup_qspi{qspi};
+  OPUP_ISP opup_isp{isp};
+  OPUP_SWD opup_swd{swd};
+
+  TestEnv() {
+    g_millis = 0;
+    memset(g_pinMode, 0, sizeof(g_pinMode));
+    memset(g_pinVal, 0, sizeof(g_pinVal));
+    g_spiActive = false;
+    Serial.rx.clear();
+    Serial.tx.clear();
+    g_log.clear();
+    bus.begin();
+    opup.registerDriver(0x00, 0x0F, &opup_sys);
+    opup.registerDriver(0x10, 0x1F, &opup_i2c);
+    opup.registerDriver(0x20, 0x24, &opup_spi);
+    opup.registerDriver(0x25, 0x2F, &opup_qspi);
+    opup.registerDriver(0x30, 0x3F, &opup_isp);
+    opup.registerDriver(0x40, 0x4F, &opup_swd);
+    opup.begin();
+  }
+};
+
+static void test_crc32_vector() {
+  const char *s = "123456789";
+  uint32_t c = ref_crc32((const uint8_t *)s, 9);
+  CHECK(c == 0xCBF43926u);
+
+  // Verify firmware produces matching CRC32 on a known frame (SYS_PING)
+  TestEnv env;
+  Serial.push(build_frame(0x42, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+  }
+}
+
+static void test_ping() {
+  TestEnv env;
+  Serial.push(build_frame(0x07, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x07);
+    CHECK(frames[0].cmd == OpupCmd::SYS_PING);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 2);
+    CHECK(frames[0].payload[0] == 0xCA && frames[0].payload[1] == 0xFE);
+  }
+}
+
+static void test_unknown_cmd() {
+  TestEnv env;
+  Serial.push(build_frame(0x11, 0x7E, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x11);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1);
+    CHECK(frames[0].payload[0] == 0x01);
+  }
+}
+
+static void test_byte_by_byte() {
+  TestEnv env;
+  auto frame = build_frame(0x21, OpupCmd::SYS_PING, {});
+  for (uint8_t b : frame) {
+    Serial.rx.push_back(b);
+    g_millis += 10; // well within 100ms inter-byte timeout
+    env.opup.update();
+  }
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x21);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 2 && frames[0].payload[0] == 0xCA &&
+          frames[0].payload[1] == 0xFE);
+  }
+}
+
+static void test_garbage_before_sof() {
+  TestEnv env;
+  Serial.push({0x00, 0xFF, 0x12, 0x34, 0x55});
+  Serial.push(build_frame(0x22, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x22);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+  }
+}
+
+static void test_bad_crc_then_good_frame() {
+  TestEnv env;
+  // Back-to-back: corrupted frame followed immediately by a valid PING.
+  Serial.push(build_frame(0x30, OpupCmd::SYS_PING, {}, 0x00, 0xDEADBEEFu));
+  Serial.push(build_frame(0x31, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 2);
+  if (frames.size() == 2) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x30);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1 && frames[0].payload[0] == 0x02);
+
+    CHECK(frames[1].crc_ok);
+    CHECK(frames[1].seq == 0x31);
+    CHECK(frames[1].flags == OPUP_FLAG_RESP);
+    CHECK(frames[1].payload.size() == 2 && frames[1].payload[0] == 0xCA &&
+          frames[1].payload[1] == 0xFE);
+  }
+}
+
+static void test_rx_timeout_resync() {
+  TestEnv env;
+  // Truncated frame header claiming 10 bytes of payload.
+  Serial.push({OPUP_SOF, 0x40, OpupCmd::SYS_PING, 0x00, 0x0A, 0x00, 0x01});
+  env.opup.update();
+  CHECK(Serial.tx.empty());
+
+  // Advance clock past OPUP_RX_TIMEOUT_MS (100ms), then send a valid PING.
+  g_millis += 150;
+  Serial.push(build_frame(0x41, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x41);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+  }
+}
+
+static void test_payload_too_large() {
+  TestEnv env;
+  // Header with LEN = 5000 (> OPUP_MAX_PAYLOAD)
+  Serial.push({OPUP_SOF, 0x50, OpupCmd::SPI_XFER, 0x00,
+               (uint8_t)(5000 & 0xFF), (uint8_t)((5000 >> 8) & 0xFF)});
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x50);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1 && frames[0].payload[0] == 0x06);
+  }
+
+  // Next valid frame still works cleanly.
+  Serial.tx.clear();
+  Serial.push(build_frame(0x51, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x51);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+  }
+}
+
+static void test_qspi_bounds() {
+  TestEnv env;
+
+  // Short payload for QSPI_READ (len=7 with addrLen=3 needs 8 bytes)
+  Serial.push(build_frame(0x60, OpupCmd::QSPI_READ, {0x03, 3, 0, 0, 0, 0, 4}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1 &&
+          frames[0].payload[0] == OPUP_ERR_CMD_FAILED);
+  }
+  CHECK(g_log.calls.empty());
+
+  // Invalid addrLen=7 for QSPI_READ
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(
+      build_frame(0x61, OpupCmd::QSPI_READ, {0x03, 7, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  }
+  CHECK(g_log.calls.empty());
+
+  // QSPI_WRITE with len < 2 + addrLen (would underflow uint16_t)
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(build_frame(0x62, OpupCmd::QSPI_WRITE, {0x02, 4, 0, 0}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  }
+  CHECK(g_log.calls.empty());
+
+  // QSPI_READ requesting > OPUP_MAX_PAYLOAD
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(
+      build_frame(0x63, OpupCmd::QSPI_READ, {0x03, 3, 0, 0, 0, 0, 0x01, 0x10}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  }
+  CHECK(g_log.calls.empty());
+}
+
+static void test_send_error_long_msg() {
+  TestEnv env;
+  std::string longMsg(120, 'E');
+  env.opup.sendError(0x70, 0x05, longMsg.c_str());
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x70);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() == 63); // 1 error byte + max 62 msg bytes
+    CHECK(frames[0].payload[0] == 0x05);
+  }
+}
+
+static void test_qspi_4byte_addr() {
+  TestEnv env;
+
+  // FAST_READ len=4 -> 3-byte addr, opcode 0x0B (11), dummy 8
+  Serial.push(build_frame(0x80, OpupCmd::QSPI_FAST_READ, {0x00, 0x10, 0x00, 1}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 256);
+  }
+  CHECK(g_log.has("cmd:11"));
+  CHECK(g_log.has("addr:4096:3"));
+  CHECK(g_log.has("dummy:8"));
+  CHECK(g_log.has("hw_read:256"));
+  CHECK(g_pinMode[Board::PIN_QSPI_IO2] == OUTPUT &&
+        g_pinVal[Board::PIN_QSPI_IO2] == HIGH);
+  CHECK(g_pinMode[Board::PIN_QSPI_IO3] == OUTPUT &&
+        g_pinVal[Board::PIN_QSPI_IO3] == HIGH);
+
+  // FAST_READ len=5 -> 4-byte addr, opcode 0x0C (12), dummy 8
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(
+      build_frame(0x81, OpupCmd::QSPI_FAST_READ, {0x34, 0x12, 0x00, 0x01, 1}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 256);
+  }
+  CHECK(g_log.has("cmd:12"));
+  CHECK(g_log.has("addr:16781876:4"));
+  CHECK(g_log.has("dummy:8"));
+  CHECK(g_log.has("hw_read:256"));
+
+  // FAST_READ 4-byte in QPI mode -> rejected
+  Serial.tx.clear();
+  g_log.clear();
+  env.qspi.setMode(QSPIMode::QPI);
+  Serial.push(
+      build_frame(0x82, OpupCmd::QSPI_FAST_READ, {0x00, 0x00, 0x00, 0x01, 1}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  }
+  CHECK(g_log.calls.empty());
+  env.qspi.setMode(QSPIMode::STANDARD);
+
+  // QSPI_READ with addrLen=4 -> sends 4-byte address and cmd 0x13 (19)
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(build_frame(0x83, OpupCmd::QSPI_READ,
+                          {0x13, 4, 0x00, 0x00, 0x00, 0x02, 0, 16, 0}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 16);
+  }
+  CHECK(g_log.has("cmd:19"));
+  CHECK(g_log.has("addr:33554432:4"));
+  CHECK(g_log.has("dummy:0"));
+}
+
+static void test_sys_get_status() {
+  TestEnv env;
+  g_millis = 123456;
+  rp2040.freeHeap = 198765;
+  Serial.push(build_frame(0x90, OpupCmd::SYS_GET_STATUS, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x90);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 9);
+    if (frames[0].payload.size() == 9) {
+      CHECK(frames[0].payload[0] == 0);
+      uint32_t uptime = 0, freeRam = 0;
+      memcpy(&uptime, &frames[0].payload[1], 4);
+      memcpy(&freeRam, &frames[0].payload[5], 4);
+      CHECK(uptime == 123456u);
+      CHECK(freeRam == 198765u);
+    }
+  }
+}
+
+static void test_swd_not_implemented() {
+  TestEnv env;
+  for (uint8_t cmd :
+       {OpupCmd::SWD_INIT, OpupCmd::SWD_READ, OpupCmd::SWD_WRITE}) {
+    Serial.tx.clear();
+    Serial.push(build_frame(0xA0, cmd, {}));
+    env.opup.update();
+    auto frames = parse_frames(Serial.tx);
+    CHECK(frames.size() == 1);
+    if (frames.size() == 1) {
+      CHECK(frames[0].crc_ok);
+      CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+      CHECK(frames[0].payload.size() > 1);
+      CHECK(frames[0].payload[0] == OPUP_ERR_NOT_IMPL);
+      std::string msg(frames[0].payload.begin() + 1, frames[0].payload.end());
+      CHECK(msg == "Not implemented");
+    }
+  }
+}
+
+static void test_flash_bus_wp_hold() {
+  TestEnv env;
+
+  auto check_wp_hold_high = [&]() {
+    CHECK(g_pinMode[Board::PIN_QSPI_IO2] == OUTPUT);
+    CHECK(g_pinVal[Board::PIN_QSPI_IO2] == HIGH);
+    CHECK(g_pinMode[Board::PIN_QSPI_IO3] == OUTPUT);
+    CHECK(g_pinVal[Board::PIN_QSPI_IO3] == HIGH);
+  };
+
+  // Initial safe state
+  check_wp_hold_high();
+  CHECK(!g_spiActive);
+
+  // SPI0_HW mode
+  env.bus.acquire(BusMode::SPI0_HW);
+  CHECK(g_spiActive);
+  check_wp_hold_high();
+
+  // Transition SPI0_HW -> GPIO_1BIT (must disable SPI0 and keep WP/HOLD HIGH)
+  env.bus.acquire(BusMode::GPIO_1BIT);
+  CHECK(!g_spiActive);
+  check_wp_hold_high();
+  CHECK(g_pinMode[Board::PIN_QSPI_IO1] == INPUT_PULLUP);
+
+  // Dummy cycles in STANDARD (1-bit) keep WP/HOLD HIGH
+  env.qspi.setMode(QSPIMode::STANDARD);
+  env.qspi.sendDummyCycles(8);
+  check_wp_hold_high();
+
+  // Dummy cycles in DUAL_OUT / DUAL_IO keep WP/HOLD HIGH
+  env.qspi.setMode(QSPIMode::DUAL_OUT);
+  env.qspi.sendDummyCycles(8);
+  check_wp_hold_high();
+  env.qspi.setMode(QSPIMode::DUAL_IO);
+  env.qspi.sendDummyCycles(4);
+  check_wp_hold_high();
+
+  // Switch GPIO_4BIT (dummy cycles tri-state all 4 IOs) -> back to GPIO_1BIT
+  env.qspi.setMode(QSPIMode::QUAD_OUT);
+  env.qspi.sendDummyCycles(8);
+  CHECK(g_pinMode[Board::PIN_QSPI_IO2] == INPUT);
+  CHECK(g_pinMode[Board::PIN_QSPI_IO3] == INPUT);
+  env.qspi.setMode(QSPIMode::STANDARD);
+  check_wp_hold_high();
+
+  // Switch back to SPI0_HW
+  env.bus.acquire(BusMode::SPI0_HW);
+  CHECK(g_spiActive);
+  check_wp_hold_high();
+}
+
+int main() {
+  test_crc32_vector();
+  test_ping();
+  test_unknown_cmd();
+  test_byte_by_byte();
+  test_garbage_before_sof();
+  test_bad_crc_then_good_frame();
+  test_rx_timeout_resync();
+  test_payload_too_large();
+  test_qspi_bounds();
+  test_send_error_long_msg();
+  test_qspi_4byte_addr();
+  test_sys_get_status();
+  test_swd_not_implemented();
+  test_flash_bus_wp_hold();
+  std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
+  return g_fail ? 1 : 0;
+}

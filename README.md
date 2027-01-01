@@ -94,25 +94,28 @@ UniProg-X runs on a standard **Raspberry Pi Pico** (RP2040).
 
 ## 📦 Installation & Build
 
-### Firmware (RP2040)
+### Firmware (RP2040 — `vccgnd_yd_rp2040`, 16 MB)
 1.  Install **PlatformIO** (VS Code extension or CLI).
-2.  Navigate to the `firmware/` directory.
-3.  Build using the autonomous script:
+2.  Build from `firmware/`:
     ```bash
-    ./build.sh
+    pio run -e yd_rp2040
     ```
-    *(Alternatively: `pio run -t upload`)*
+    Output UF2: `firmware/.pio/build/yd_rp2040/firmware.uf2`
+3.  Run OPUP host unit tests:
+    ```bash
+    make -C firmware/test/host test
+    ```
 
 ### Web Client
-1.  Install **Node.js** (v16+).
+1.  Install **Node.js** (v22+).
 2.  Navigate to the `web-client/` directory.
-3.  Install dependencies:
+3.  Install dependencies cleanly:
     ```bash
-    npm install
+    npm ci
     ```
-4.  Build for production:
+4.  Run tests and build for production:
     ```bash
-    npm run build
+    npm test && npm run build
     ```
 5.  Start development server (optional):
     ```bash
@@ -121,12 +124,19 @@ UniProg-X runs on a standard **Raspberry Pi Pico** (RP2040).
 6.  Open `http://localhost:5173` in a compatible browser (Chrome, Edge, Opera).
 
 ### CLI Tool (Python)
-For testing and debugging without a browser:
+For testing, dumping, and debugging without a browser:
 ```bash
 cd cli/
 pip install -r requirements.txt
 python uniprog.py -p /dev/ttyACM0 ping
+python uniprog.py -p /dev/ttyACM0 status
 python uniprog.py -p /dev/ttyACM0 spi-scan
+python uniprog.py -p /dev/ttyACM0 flash-info
+python uniprog.py -p /dev/ttyACM0 flash-dump 0x0 0x1000000 dump.bin
+```
+Run CLI unit tests from the repository root:
+```bash
+python -m unittest discover -s cli/tests -v
 ```
 
 ## 🔌 QSPI/QPI Modes

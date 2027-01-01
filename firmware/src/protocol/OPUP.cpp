@@ -1,13 +1,24 @@
 #include "OPUP.h"
-#include "../led_driver.h"
 #include <cstring>
 
 // Serial is a global from Arduino framework
-// LED driver extern is in led_driver.h
+// LED feedback is injected via setHooks()
 
 OPUP::OPUP() {
+  hookActivity = nullptr;
+  hookStatus = nullptr;
   state = WAIT_SOF;
   rxIndex = 0;
+  payloadLen = 0;
+  lastRxTime = 0;
+  currentSeq = 0;
+  currentCmd = 0;
+  currentFlags = 0;
+}
+
+void OPUP::setHooks(void (*activity)(bool), void (*status)(uint8_t)) {
+  hookActivity = activity;
+  hookStatus = status;
 }
 
 void OPUP::begin() {
@@ -21,100 +32,163 @@ void OPUP::registerDriver(uint8_t startCmd, uint8_t endCmd,
 }
 
 void OPUP::update() {
+  if (state != WAIT_SOF && (uint32_t)(millis() - lastRxTime) > OPUP_RX_TIMEOUT_MS) {
+    state = WAIT_SOF;
+    rxIndex = 0;
+  }
+
   while (Serial.available()) {
     uint8_t byte = Serial.read();
-
-    switch (state) {
-    case WAIT_SOF:
-      if (byte == OPUP_SOF) {
-        state = WAIT_HEADER;
-        rxIndex = 0;
-        rxBuffer[rxIndex++] = byte; // Store SOF
-      }
-      break;
-
-    case WAIT_HEADER:
-      rxBuffer[rxIndex++] = byte;
-      if (rxIndex >= 6) { // SOF(1) + SEQ(1) + CMD(1) + FLAGS(1) + LEN(2)
-        // Parse Header
-        currentSeq = rxBuffer[1];
-        currentCmd = rxBuffer[2];
-        currentFlags = rxBuffer[3];
-        payloadLen = rxBuffer[4] | (rxBuffer[5] << 8);
-
-        if (payloadLen > OPUP_MAX_PAYLOAD) {
-          sendError(currentSeq, 0x06, "Payload too large");
-          state = WAIT_SOF;
-        } else if (payloadLen == 0) {
-          state = WAIT_CRC;
-        } else {
-          state = WAIT_DATA;
-        }
-      }
-      break;
-
-    case WAIT_DATA:
-      rxBuffer[rxIndex++] = byte;
-      if (rxIndex >= 6 + payloadLen) {
-        state = WAIT_CRC;
-      }
-      break;
-
-    case WAIT_CRC:
-      rxBuffer[rxIndex++] = byte;
-      if (rxIndex >= 6 + payloadLen + 4) {
-        // Full packet received - verify CRC32
-        uint32_t receivedCRC = rxBuffer[6 + payloadLen] |
-                               (rxBuffer[6 + payloadLen + 1] << 8) |
-                               (rxBuffer[6 + payloadLen + 2] << 16) |
-                               (rxBuffer[6 + payloadLen + 3] << 24);
-
-        uint32_t calculatedCRC = calculateCRC32(rxBuffer, 6 + payloadLen);
-
-        if (receivedCRC == calculatedCRC) {
-          processPacket();
-        } else {
-          sendError(currentSeq, 0x02, "CRC Error");
-        }
-        state = WAIT_SOF;
-      }
-      break;
+    lastRxTime = millis();
+    if (feedByte(byte)) {
+      resyncFromBuffer(1, rxIndex);
     }
   }
 }
 
+void OPUP::resyncFromBuffer(size_t startOffset, size_t totalLen) {
+  // Search for next SOF inside the rejected frame and replay trailing bytes
+  // in-place from rxBuffer (no stack buffer, no recursion).
+  size_t pos = startOffset;
+  while (pos < totalLen) {
+    size_t sofPos = totalLen;
+    for (size_t i = pos; i < totalLen; i++) {
+      if (rxBuffer[i] == OPUP_SOF) {
+        sofPos = i;
+        break;
+      }
+    }
+
+    state = WAIT_SOF;
+    rxIndex = 0;
+
+    if (sofPos >= totalLen) {
+      return;
+    }
+
+    // Shift remaining bytes to the start of rxBuffer.
+    size_t rem = totalLen - sofPos;
+    memmove(rxBuffer, &rxBuffer[sofPos], rem);
+    totalLen = rem;
+    pos = 0;
+
+    bool crcError = false;
+    for (size_t i = 0; i < totalLen; i++) {
+      if (feedByte(rxBuffer[i])) {
+        // Restart scan from index 1 of the newly rejected frame.
+        totalLen = rxIndex;
+        pos = 1;
+        crcError = true;
+        break;
+      }
+    }
+    if (!crcError) {
+      return;
+    }
+  }
+}
+
+bool OPUP::feedByte(uint8_t byte) {
+  switch (state) {
+  case WAIT_SOF:
+    if (byte == OPUP_SOF) {
+      state = WAIT_HEADER;
+      rxIndex = 0;
+      rxBuffer[rxIndex++] = byte; // Store SOF
+    }
+    break;
+
+  case WAIT_HEADER:
+    rxBuffer[rxIndex++] = byte;
+    if (rxIndex >= 6) { // SOF(1) + SEQ(1) + CMD(1) + FLAGS(1) + LEN(2)
+      // Parse Header
+      currentSeq = rxBuffer[1];
+      currentCmd = rxBuffer[2];
+      currentFlags = rxBuffer[3];
+      payloadLen = rxBuffer[4] | (rxBuffer[5] << 8);
+
+      if (payloadLen > OPUP_MAX_PAYLOAD) {
+        sendError(currentSeq, 0x06, "Payload too large");
+        state = WAIT_SOF;
+        rxIndex = 0;
+      } else if (payloadLen == 0) {
+        state = WAIT_CRC;
+      } else {
+        state = WAIT_DATA;
+      }
+    }
+    break;
+
+  case WAIT_DATA:
+    rxBuffer[rxIndex++] = byte;
+    if (rxIndex >= 6 + payloadLen) {
+      state = WAIT_CRC;
+    }
+    break;
+
+  case WAIT_CRC:
+    rxBuffer[rxIndex++] = byte;
+    if (rxIndex >= 6 + payloadLen + 4) {
+      size_t frameLen = rxIndex;
+      // Full packet received - verify CRC32
+      uint32_t receivedCRC = (uint32_t)rxBuffer[6 + payloadLen] |
+                             ((uint32_t)rxBuffer[6 + payloadLen + 1] << 8) |
+                             ((uint32_t)rxBuffer[6 + payloadLen + 2] << 16) |
+                             ((uint32_t)rxBuffer[6 + payloadLen + 3] << 24);
+
+      uint32_t calculatedCRC = calculateCRC32(rxBuffer, 6 + payloadLen);
+
+      if (receivedCRC == calculatedCRC) {
+        processPacket();
+        state = WAIT_SOF;
+        rxIndex = 0;
+        return false;
+      } else {
+        sendError(currentSeq, 0x02, "CRC Error");
+        rxIndex = (uint16_t)frameLen;
+        return true;
+      }
+    }
+    break;
+  }
+  return false;
+}
+
 void OPUP::processPacket() {
   // Activity LED on during command processing
-  led.setActivity(true);
+  if (hookActivity)
+    hookActivity(true);
   // Disabled per-packet BUSY status to prevent strobing/flashing
-  // led.setStatus(STATUS_BUSY);
 
   // Find driver for this command
   OPUPDriver *driver = registry.getDriver(currentCmd);
 
   if (driver) {
     uint8_t *payload = &rxBuffer[6];
-    // Allocate max response buffer (can be optimized later)
-    uint8_t respBuffer[OPUP_MAX_PAYLOAD];
     uint16_t respLen = 0;
 
-    if (driver->handleCommand(currentCmd, payload, payloadLen, respBuffer,
+    driver->resetError();
+    if (driver->handleCommand(currentCmd, payload, payloadLen, txBuf,
                               respLen)) {
-      sendResponse(currentCmd, currentSeq, respBuffer, respLen);
-      led.setStatus(STATUS_SUCCESS);
+      sendResponse(currentCmd, currentSeq, txBuf, respLen);
+      if (hookStatus)
+        hookStatus(OPUP_RESULT_SUCCESS);
     } else {
-      // Driver returned false -> Generic Error or specific error handled
-      // inside? For now assume generic error if not handled
-      sendError(currentSeq, 0x02, "Cmd Failed");
-      led.setStatus(STATUS_ERROR);
+      const char *msg = driver->getLastErrorMsg();
+      sendError(currentSeq, driver->getLastErrorCode(),
+                msg ? msg : "Cmd Failed");
+      if (hookStatus)
+        hookStatus(OPUP_RESULT_ERROR);
     }
   } else {
-    sendError(currentSeq, 0x01, "Unknown CMD");
-    led.setStatus(STATUS_ERROR);
+    sendError(currentSeq, OPUP_ERR_INVALID_CMD, "Unknown CMD");
+    if (hookStatus)
+      hookStatus(OPUP_RESULT_ERROR);
   }
 
   // Activity LED off after processing
-  led.setActivity(false);
+  if (hookActivity)
+    hookActivity(false);
 }
 
 void OPUP::sendResponse(uint8_t cmd, uint8_t seq, uint8_t *data, uint16_t len,
@@ -127,14 +201,13 @@ void OPUP::sendResponse(uint8_t cmd, uint8_t seq, uint8_t *data, uint16_t len,
   header[4] = len & 0xFF;
   header[5] = (len >> 8) & 0xFF;
 
-  // Calculate CRC32 over header + payload
-  uint8_t *crcBuffer = new uint8_t[6 + len];
-  memcpy(crcBuffer, header, 6);
+  // Streaming CRC32 over header + payload (no heap allocation)
+  uint32_t crc = 0xFFFFFFFF;
+  crc = crc32Update(crc, header, 6);
   if (len > 0 && data != nullptr) {
-    memcpy(crcBuffer + 6, data, len);
+    crc = crc32Update(crc, data, len);
   }
-  uint32_t crc = calculateCRC32(crcBuffer, 6 + len);
-  delete[] crcBuffer;
+  crc ^= 0xFFFFFFFF;
 
   // Send header + payload + CRC
   Serial.write(header, 6);
@@ -156,14 +229,15 @@ void OPUP::sendError(uint8_t seq, uint8_t errorCode, const char *msg) {
   payload[0] = errorCode;
   uint16_t len = 1;
   if (msg) {
-    strncpy((char *)&payload[1], msg, 62);
-    len += strlen(msg);
+    size_t msgLen = strnlen(msg, 62);
+    memcpy(&payload[1], msg, msgLen);
+    len += (uint16_t)msgLen;
   }
   sendResponse(currentCmd, seq, payload, len, true);
 }
 
-// CRC32 Implementation (IEEE 802.3 polynomial)
-uint32_t OPUP::calculateCRC32(const uint8_t *data, size_t len) {
+// CRC32 Implementation (IEEE 802.3 reflected polynomial 0xEDB88320)
+uint32_t OPUP::crc32Update(uint32_t crc, const uint8_t *data, size_t len) {
   static const uint32_t crc32_table[256] = {
       0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f,
       0xe963a535, 0x9e6495a3, 0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988,
@@ -209,10 +283,13 @@ uint32_t OPUP::calculateCRC32(const uint8_t *data, size_t len) {
       0x54de5729, 0x23d967bf, 0xb3667a2e, 0xc4614ab8, 0x5d681b02, 0x2a6f2b94,
       0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d};
 
-  uint32_t crc = 0xFFFFFFFF;
   for (size_t i = 0; i < len; i++) {
     uint8_t index = (crc ^ data[i]) & 0xFF;
     crc = (crc >> 8) ^ crc32_table[index];
   }
-  return crc ^ 0xFFFFFFFF;
+  return crc;
+}
+
+uint32_t OPUP::calculateCRC32(const uint8_t *data, size_t len) {
+  return crc32Update(0xFFFFFFFF, data, len) ^ 0xFFFFFFFF;
 }

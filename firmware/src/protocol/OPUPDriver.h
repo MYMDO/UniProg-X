@@ -32,4 +32,21 @@ public:
    */
   virtual bool handleCommand(uint8_t cmd, uint8_t *payload, uint16_t len,
                              uint8_t *respData, uint16_t &respLen) = 0;
+
+  void resetError() {
+    _lastErrorCode = 0x07; // OPUP_ERR_CMD_FAILED
+    _lastErrorMsg = nullptr;
+  }
+
+  void setError(uint8_t code, const char *msg = nullptr) {
+    _lastErrorCode = code;
+    _lastErrorMsg = msg;
+  }
+
+  uint8_t getLastErrorCode() const { return _lastErrorCode; }
+  const char *getLastErrorMsg() const { return _lastErrorMsg; }
+
+protected:
+  uint8_t _lastErrorCode = 0x07;
+  const char *_lastErrorMsg = nullptr;
 };
