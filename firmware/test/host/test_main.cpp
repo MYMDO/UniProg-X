@@ -385,6 +385,11 @@ static void test_qspi_4byte_addr() {
   CHECK(g_log.has("cmd:11"));
   CHECK(g_log.has("addr:4096:3"));
   CHECK(g_log.has("dummy:8"));
+  CHECK(g_log.has("hw_read:256"));
+  CHECK(g_pinMode[Board::PIN_QSPI_IO2] == OUTPUT &&
+        g_pinVal[Board::PIN_QSPI_IO2] == HIGH);
+  CHECK(g_pinMode[Board::PIN_QSPI_IO3] == OUTPUT &&
+        g_pinVal[Board::PIN_QSPI_IO3] == HIGH);
 
   // FAST_READ len=5 -> 4-byte addr, opcode 0x0C (12), dummy 8
   Serial.tx.clear();
@@ -402,6 +407,7 @@ static void test_qspi_4byte_addr() {
   CHECK(g_log.has("cmd:12"));
   CHECK(g_log.has("addr:16781876:4"));
   CHECK(g_log.has("dummy:8"));
+  CHECK(g_log.has("hw_read:256"));
 
   // FAST_READ 4-byte in QPI mode -> rejected
   Serial.tx.clear();

@@ -78,13 +78,19 @@ public:
         return false;
       }
 
-      // Execute read sequence
-      qspi.csLow();
-      qspi.sendCommand(flashCmd);
-      qspi.sendAddress(addr, addrLen);
-      qspi.sendDummyCycles(dummyCycles);
-      qspi.readData(respData, readLen);
-      qspi.csHigh();
+      // Execute read sequence (use hardware SPI0 block read in 1-bit mode)
+      if (qspi.getMode() == QSPIMode::STANDARD && (dummyCycles % 8) == 0 &&
+          (dummyCycles / 8) <= 4) {
+        qspi.readStandardHw(flashCmd, addr, addrLen, dummyCycles, respData,
+                            readLen);
+      } else {
+        qspi.csLow();
+        qspi.sendCommand(flashCmd);
+        qspi.sendAddress(addr, addrLen);
+        qspi.sendDummyCycles(dummyCycles);
+        qspi.readData(respData, readLen);
+        qspi.csHigh();
+      }
 
       respLen = readLen;
       return true;
@@ -224,12 +230,18 @@ public:
         }
       }
 
-      qspi.csLow();
-      qspi.sendCommand(fastReadCmd);
-      qspi.sendAddress(addr, addrLen);
-      qspi.sendDummyCycles(dummyCycles);
-      qspi.readData(respData, totalLen);
-      qspi.csHigh();
+      if (qspi.getMode() == QSPIMode::STANDARD && (dummyCycles % 8) == 0 &&
+          (dummyCycles / 8) <= 4) {
+        qspi.readStandardHw(fastReadCmd, addr, addrLen, dummyCycles, respData,
+                            totalLen);
+      } else {
+        qspi.csLow();
+        qspi.sendCommand(fastReadCmd);
+        qspi.sendAddress(addr, addrLen);
+        qspi.sendDummyCycles(dummyCycles);
+        qspi.readData(respData, totalLen);
+        qspi.csHigh();
+      }
 
       respLen = totalLen;
       return true;

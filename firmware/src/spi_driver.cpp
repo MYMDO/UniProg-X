@@ -31,8 +31,8 @@ void SPIDriver::transfer(uint8_t cs_pin, uint8_t *data, uint16_t len) {
   digitalWrite(cs_pin, LOW);
   delayMicroseconds(5); // Give flash chip time to recognize CS
 
-  for (uint16_t i = 0; i < len; i++) {
-    data[i] = SPI.transfer(data[i]);
+  if (len > 0) {
+    SPI.transfer(data, len);
   }
 
   delayMicroseconds(1);

@@ -38,6 +38,16 @@ void QSPIDriver::sendDummyCycles(uint8_t c) {
   }
 }
 void QSPIDriver::writeData(const uint8_t *, uint32_t n) { g_log.add("write:" + std::to_string(n)); }
+void QSPIDriver::readStandardHw(uint8_t c, uint32_t a, uint8_t l, uint8_t d,
+                                uint8_t *data, uint32_t n) {
+  _bus.acquire(BusMode::SPI0_HW);
+  g_log.add("cmd:" + std::to_string(c));
+  g_log.add("addr:" + std::to_string(a) + ":" + std::to_string(l));
+  g_log.add("dummy:" + std::to_string(d));
+  g_log.add("hw_read:" + std::to_string(n));
+  for (uint32_t i = 0; i < n; i++)
+    data[i] = (uint8_t)i;
+}
 void QSPIDriver::readData(uint8_t *d, uint32_t n) {
   g_log.add("read:" + std::to_string(n));
   for (uint32_t i = 0; i < n; i++)

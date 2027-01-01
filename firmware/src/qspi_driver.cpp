@@ -6,6 +6,7 @@
 #define TAG "QSPI"
 
 #include <Arduino.h>
+#include <SPI.h>
 #include <hardware/gpio.h>
 #include <hardware/sync.h>
 
@@ -292,6 +293,34 @@ void QSPIDriver::writeData(const uint8_t *data, uint32_t len) {
     }
     break;
   }
+}
+
+void QSPIDriver::readStandardHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                                uint8_t dummyCycles, uint8_t *data,
+                                uint32_t len) {
+  _bus.acquire(BusMode::SPI0_HW);
+  SPI.beginTransaction(SPISettings(24000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(Board::PIN_SPI_CS, LOW);
+
+  // Build [cmd][addr BE (3-4 bytes)][dummy bytes]
+  uint8_t hdr[1 + 4 + 4];
+  size_t hdrLen = 0;
+  hdr[hdrLen++] = cmd;
+  for (int i = (int)addrLen - 1; i >= 0; i--) {
+    hdr[hdrLen++] = (uint8_t)((addr >> (i * 8)) & 0xFF);
+  }
+  uint8_t dummyBytes = dummyCycles / 8;
+  for (uint8_t i = 0; i < dummyBytes && hdrLen < sizeof(hdr); i++) {
+    hdr[hdrLen++] = 0x00;
+  }
+
+  SPI.transfer(hdr, nullptr, hdrLen);
+  if (len > 0 && data != nullptr) {
+    SPI.transfer(nullptr, data, len);
+  }
+
+  digitalWrite(Board::PIN_SPI_CS, HIGH);
+  SPI.endTransaction();
 }
 
 void QSPIDriver::readData(uint8_t *data, uint32_t len) {

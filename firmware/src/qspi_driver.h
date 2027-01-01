@@ -49,6 +49,13 @@ public:
   QSPIMode getMode() const { return _mode; }
 
   /**
+   * @brief Fast 1-bit read using hardware SPI0 block transfer (24 MHz).
+   * Only valid when mode is STANDARD and dummyCycles is a multiple of 8.
+   */
+  void readStandardHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                      uint8_t dummyCycles, uint8_t *data, uint32_t len);
+
+  /**
    * @brief Send command byte (respects current mode)
    * @param cmd Command byte to send
    */
