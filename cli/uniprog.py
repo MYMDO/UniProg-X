@@ -23,6 +23,7 @@ from flash_addr import (
     choose_addressing,
     parse_sfdp,
 )
+from chipdb import lookup_spi_flash
 
 # OPUP Protocol Constants
 OPUP_SOF = 0xA5
@@ -257,6 +258,12 @@ class OPUPClient:
                 print(f"✓ SPI Flash detected:")
                 print(f"  Manufacturer: {mfg_name} (0x{mfg:02X})")
                 print(f"  Device ID: 0x{dev_id:04X}")
+                db_chip = lookup_spi_flash(mfg, dev_h, dev_l)
+                if db_chip:
+                    v = db_chip.get("voltage")
+                    v_str = f"{v/1000:.1f}V" if v else "unknown"
+                    warn = " ⚠ NON-3.3V!" if v and v != 3300 else ""
+                    print(f"  Chip DB: {db_chip['name']} ({db_chip['size'] // (1024*1024)} MiB, {v_str}){warn}")
                 return mfg, dev_h, dev_l
             else:
                 print("✓ No SPI flash detected")
@@ -560,6 +567,12 @@ class OPUPClient:
         cap_str = f"{cap // (1024 * 1024)} MiB ({cap} bytes)" if cap else "unknown"
         plan: AddressingPlan = info["plan"]
         print(f"JEDEC ID: 0x{info['mfr']:02X} 0x{info['mem_type']:02X} 0x{info['cap_code']:02X}")
+        db_chip = lookup_spi_flash(info['mfr'], info['mem_type'], info['cap_code'])
+        if db_chip:
+            v = db_chip.get("voltage")
+            v_str = f"{v/1000:.1f}V" if v else "unknown"
+            warn = " ⚠ NON-3.3V!" if v and v != 3300 else ""
+            print(f"Chip DB:  {db_chip['name']} ({v_str}){warn}")
         print(f"Capacity: {cap_str} (source: {info['capacity_source']})")
         print(f"SFDP:     {'yes' if info['sfdp'] is not None else 'no'}")
         print(f"Mode:     {plan.mode} (addr_len={plan.addr_len}, b7_wrap={plan.use_b7_wrap})")
