@@ -69,9 +69,9 @@ Commands are organized by functional groups:
 
 ### 0x02: SYS_GET_CAPS
 - **Request**: Empty payload
-- **Response**: JSON string or binary capability structure
-  - Example: `{"fw":"1.0","proto":"opup","drivers":["i2c","spi","isp","swd"]}`
-- **Description**: Query device capabilities and firmware version
+- **Response**: JSON string describing device capabilities
+  - Format: `{"proto":"opup","ver":"2.0","caps":["i2c","spi","isp","swd"]}`
+- **Description**: Query device capabilities and protocol version
 
 ### 0x03: SYS_GET_STATUS
 - **Request**: Empty payload
@@ -205,7 +205,7 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 
 ### 0x30: ISP_ENTER
 - **Request**: Empty payload
-- **Response**: `[Success:1]` (1=entered, 0=failed)
+- **Response**: Empty ACK on success, or error (`0x07 CMD_FAILED`) on failure
 - **Description**: Enter AVR programming mode
 
 ### 0x31: ISP_XFER
@@ -277,7 +277,8 @@ OPUP uses standard IEEE 802.3 CRC-32 (LSB-first / reflected):
 - Each request increments the sequence number (0-255, rolls over)
 - Response must use the same sequence number as the request
 - Client uses sequence numbers to match responses to requests
-- Timeout: 2000ms (client-side)
+- Command timeout: 4000ms (client-side)
+- RX inter-byte timeout: 100ms (firmware parser resets to `WAIT_SOF` silently)
 
 ## 13. Example Packet
 

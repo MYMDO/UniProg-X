@@ -79,7 +79,7 @@ def calculate_crc32(data: bytes) -> int:
     return crc ^ 0xFFFFFFFF
 
 class OPUPClient:
-    def __init__(self, port: str, baudrate: int = 115200, timeout: float = 2.0):
+    def __init__(self, port: str, baudrate: int = 115200, timeout: float = 4.0):
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
@@ -1011,8 +1011,8 @@ Examples:
                         help='Serial port (default: /dev/ttyACM0)')
     parser.add_argument('-b', '--baud', type=int, default=115200,
                         help='Baud rate (default: 115200)')
-    parser.add_argument('-t', '--timeout', type=float, default=2.0,
-                        help='Timeout in seconds (default: 2.0)')
+    parser.add_argument('-t', '--timeout', type=float, default=4.0,
+                        help='Timeout in seconds (default: 4.0)')
     parser.add_argument('-v', '--verbose', action='store_true',
                         help='Verbose output')
     parser.add_argument('command', nargs='?', default='ping',

@@ -43,6 +43,10 @@ class TestStatus(unittest.TestCase):
         with patch.object(client, "send_command", return_value=(True, b"\x00\x01")):
             self.assertFalse(client.get_status())
 
+    def test_default_timeout_4s(self):
+        client = OPUPClient("/dev/null")
+        self.assertEqual(client.timeout, 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()
