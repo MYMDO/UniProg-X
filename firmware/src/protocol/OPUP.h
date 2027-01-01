@@ -9,6 +9,7 @@
 // Protocol Constants
 #define OPUP_SOF 0xA5
 #define OPUP_MAX_PAYLOAD 4096
+#define OPUP_RX_TIMEOUT_MS 100
 
 // Flags
 #define OPUP_FLAG_RESP 0x01
@@ -87,6 +88,7 @@ private:
   uint8_t txBuf[OPUP_MAX_PAYLOAD];         // static response buffer (off stack)
   uint16_t rxIndex;
   uint16_t payloadLen;
+  uint32_t lastRxTime;
 
   // Header fields
   uint8_t currentSeq;
@@ -97,6 +99,8 @@ private:
   void (*hookActivity)(bool);
   void (*hookStatus)(uint8_t);
 
+  bool feedByte(uint8_t byte);
+  void resyncFromBuffer(size_t startOffset, size_t totalLen);
   void processPacket();
   uint32_t crc32Update(uint32_t crc, const uint8_t *data, size_t len);
   uint32_t calculateCRC32(const uint8_t *data, size_t len);

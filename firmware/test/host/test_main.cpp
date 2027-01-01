@@ -176,10 +176,118 @@ static void test_unknown_cmd() {
   }
 }
 
+static void test_byte_by_byte() {
+  TestEnv env;
+  auto frame = build_frame(0x21, OpupCmd::SYS_PING, {});
+  for (uint8_t b : frame) {
+    Serial.rx.push_back(b);
+    g_millis += 10; // well within 100ms inter-byte timeout
+    env.opup.update();
+  }
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x21);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 2 && frames[0].payload[0] == 0xCA &&
+          frames[0].payload[1] == 0xFE);
+  }
+}
+
+static void test_garbage_before_sof() {
+  TestEnv env;
+  Serial.push({0x00, 0xFF, 0x12, 0x34, 0x55});
+  Serial.push(build_frame(0x22, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x22);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+  }
+}
+
+static void test_bad_crc_then_good_frame() {
+  TestEnv env;
+  // Back-to-back: corrupted frame followed immediately by a valid PING.
+  Serial.push(build_frame(0x30, OpupCmd::SYS_PING, {}, 0x00, 0xDEADBEEFu));
+  Serial.push(build_frame(0x31, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 2);
+  if (frames.size() == 2) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x30);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1 && frames[0].payload[0] == 0x02);
+
+    CHECK(frames[1].crc_ok);
+    CHECK(frames[1].seq == 0x31);
+    CHECK(frames[1].flags == OPUP_FLAG_RESP);
+    CHECK(frames[1].payload.size() == 2 && frames[1].payload[0] == 0xCA &&
+          frames[1].payload[1] == 0xFE);
+  }
+}
+
+static void test_rx_timeout_resync() {
+  TestEnv env;
+  // Truncated frame header claiming 10 bytes of payload.
+  Serial.push({OPUP_SOF, 0x40, OpupCmd::SYS_PING, 0x00, 0x0A, 0x00, 0x01});
+  env.opup.update();
+  CHECK(Serial.tx.empty());
+
+  // Advance clock past OPUP_RX_TIMEOUT_MS (100ms), then send a valid PING.
+  g_millis += 150;
+  Serial.push(build_frame(0x41, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x41);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+  }
+}
+
+static void test_payload_too_large() {
+  TestEnv env;
+  // Header with LEN = 5000 (> OPUP_MAX_PAYLOAD)
+  Serial.push({OPUP_SOF, 0x50, OpupCmd::SPI_XFER, 0x00,
+               (uint8_t)(5000 & 0xFF), (uint8_t)((5000 >> 8) & 0xFF)});
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x50);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1 && frames[0].payload[0] == 0x06);
+  }
+
+  // Next valid frame still works cleanly.
+  Serial.tx.clear();
+  Serial.push(build_frame(0x51, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x51);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+  }
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
   test_unknown_cmd();
+  test_byte_by_byte();
+  test_garbage_before_sof();
+  test_bad_crc_then_good_frame();
+  test_rx_timeout_resync();
+  test_payload_too_large();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }
