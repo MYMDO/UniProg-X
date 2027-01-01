@@ -53,6 +53,12 @@ void SPIDriver::transfer(uint8_t cs_pin, uint8_t *data, uint16_t len) {
     cs_pin = Board::PIN_SPI_CS; // Default to GP17 if 0 is passed
   }
 
+  // Restore hardware SPI0 pin mux in case QSPI/bit-bang switched pins to GPIO
+  SPI.setRX(Board::PIN_SPI_MISO);
+  SPI.setTX(Board::PIN_SPI_MOSI);
+  SPI.setSCK(Board::PIN_SPI_SCK);
+  SPI.begin();
+
   SPI.beginTransaction(_settings);
 
   pinMode(cs_pin, OUTPUT);

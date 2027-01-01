@@ -51,9 +51,14 @@ void QSPIDriver::setMode(QSPIMode mode) {
 }
 
 void QSPIDriver::setStandardMode() {
-  // IO0 = output (MOSI), IO1 = input (MISO)
+  // Restore GPIO control of CLK/CS (in case hardware SPI0 was active)
+  pinMode(QSPI_PIN_CS, OUTPUT);
+  pinMode(QSPI_PIN_CLK, OUTPUT);
+  digitalWrite(QSPI_PIN_CLK, LOW);
+
+  // IO0 = output (MOSI), IO1 = input with pullup (MISO)
   pinMode(QSPI_PIN_IO0, OUTPUT);
-  pinMode(QSPI_PIN_IO1, INPUT);
+  pinMode(QSPI_PIN_IO1, INPUT_PULLUP);
 
   // IO2 and IO3 pulled HIGH to disable /WP and /HOLD
   pinMode(QSPI_PIN_IO2, OUTPUT);
@@ -63,6 +68,11 @@ void QSPIDriver::setStandardMode() {
 }
 
 void QSPIDriver::setQuadMode() {
+  // Restore GPIO control of CLK/CS (in case hardware SPI0 was active)
+  pinMode(QSPI_PIN_CS, OUTPUT);
+  pinMode(QSPI_PIN_CLK, OUTPUT);
+  digitalWrite(QSPI_PIN_CLK, LOW);
+
   // All IOs initially as outputs for sending
   pinMode(QSPI_PIN_IO0, OUTPUT);
   pinMode(QSPI_PIN_IO1, OUTPUT);
@@ -94,7 +104,13 @@ void QSPIDriver::setIO01Input() {
   pinMode(QSPI_PIN_IO1, INPUT);
 }
 
-void QSPIDriver::csLow() { digitalWrite(QSPI_PIN_CS, LOW); }
+void QSPIDriver::csLow() {
+  // Ensure CLK/CS are back in GPIO mode even if hardware SPI ran previously
+  pinMode(QSPI_PIN_CLK, OUTPUT);
+  digitalWrite(QSPI_PIN_CLK, LOW);
+  pinMode(QSPI_PIN_CS, OUTPUT);
+  digitalWrite(QSPI_PIN_CS, LOW);
+}
 
 void QSPIDriver::csHigh() { digitalWrite(QSPI_PIN_CS, HIGH); }
 
