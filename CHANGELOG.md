@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- **Board Target:** Switched PlatformIO environment to `yd_rp2040` (`vccgnd_yd_rp2040`, 16 MB flash), pinned `platform-raspberrypi` commit, eliminated `USB_MANUFACTURER`/`USB_PRODUCT` redefinition warnings.
+- **Single Bus Owner (`FlashBus`):** Centralized GP16..GP22 pin ownership across `SPIDriver` and `QSPIDriver` (`SPI0_HW`, `GPIO_1BIT`, `GPIO_2BIT`, `GPIO_4BIT`) with `/WP` and `/HOLD` held HIGH in 1-bit/2-bit modes.
+- **4-Byte Addressing (>16 MB SPI NOR):** Added 4-byte address support in firmware `QSPI_FAST_READ`, CLI (`cli/flash_addr.py` with JEDEC/SFDP JESD216 detection, `flash-info`, `flash-dump`), and web client (`web-client/src/lib/flash/addressing.ts`).
+- **Tests & CI:** Added OPUP host tests (165 checks), CLI unit tests (13 tests), web `vitest` tests (3 tests), and `.github/workflows/ci.yml` for `dev` and PRs.
+
+### Changed
+- **SPI Read Speedup (5.24×):** Hardware `SPI0` block reads (24 MHz) for 1-bit `QSPI_READ`/`QSPI_FAST_READ`, `zlib.crc32` and quiet logging in CLI `flash-dump`. Full 16 MiB W25Q128 dump improved from `198.37 s (82.6 KiB/s)` to `37.85 s (432.9 KiB/s)` with matching `sha256`.
+- **Protocol Alignment:** `SYS_GET_STATUS` now returns 9 bytes (including `rp2040.getFreeHeap()`), distinct driver error codes (`0x07 CMD_FAILED`, `0x08 NOT_IMPLEMENTED`), `SWD_*` stubs explicitly return `0x08`, `protocol.md` updated (SPI IDs, CRC32 §13 example, `0x04/0x05/0x50`, `ISP_ENTER`, `SYS_GET_CAPS`, 4000 ms timeout).
+- **CLI Default Timeout:** Aligned default timeout to `4.0 s`.
+
+### Fixed
+- **OPUP Core Stability:** Moved 4 KB response buffer off stack, replaced per-packet `new`/`delete` CRC buffer with streaming CRC32, added 100 ms RX inter-byte timeout, in-place `SOF` resync on bad CRC, `sendError` length clamping (`strnlen(..., 62)`), and driver payload bounds checks.
+- **SPI/QSPI Pin Mux & `/HOLD`:** Fixed bus lockup when switching between `SPIDriver` and `QSPIDriver` and prevented `sendDummyCycles()` from floating `/WP` and `/HOLD` in 1-bit/2-bit modes.
+- **Repository Hygiene:** Added root `.gitignore` and untracked `node_modules/`, `dist/`, and build logs.
+
 ## [v0.9.5] - 2025-12-05
 ### Added
 - **Professional LED Status System (GP23 WS2812):**
@@ -25,9 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Centralized pin definitions and removed legacy heartbeat logic from `main.cpp`.
   - Cleaned up `led_driver.cpp` logic for reliable state transitions.
 
-## [Unreleased]
-
-### Added
+### Added (Earlier)
   - CRC32 checksums for data integrity
   - Sequence number tracking for request/response matching
   - Modular driver architecture
