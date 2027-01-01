@@ -328,13 +328,18 @@ public:
         OPUP_QSPI *self;
       } sctx{this};
 
-      qspi.streamReadHw(
+      bool ok = qspi.streamReadHw(
           flashCmd, addr, addrLen, dummyCycles, totalLen,
           [](const uint8_t *data, uint16_t chunkLen, void *ctx) {
             auto *s = static_cast<StreamCtx *>(ctx);
             s->self->sendStreamChunk(OpupCmd::QSPI_STREAM_READ, data, chunkLen);
           },
           &sctx);
+      if (!ok) {
+        setError(OPUP_ERR_CMD_FAILED, "SPI DMA error");
+        respLen = 0;
+        return false;
+      }
 
       respLen = 0;
       return true;

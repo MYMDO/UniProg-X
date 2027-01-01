@@ -62,7 +62,7 @@ public:
    */
   using StreamChunkCallback = void (*)(const uint8_t *data, uint16_t len,
                                        void *ctx);
-  void streamReadHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+  bool streamReadHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
                     uint8_t dummyCycles, uint32_t totalLen,
                     StreamChunkCallback onChunk, void *ctx);
 
