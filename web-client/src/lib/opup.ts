@@ -97,7 +97,9 @@ export class OPUPClient {
             let timeout: any; // Declare first
 
             // Register the promise BEFORE sending the command
-            console.log(`[OPUPClient #${this.instanceId}] Registering SEQ=${seq}, map size before=${this.pendingRequests.size}`);
+            if (this.debug) {
+                console.log(`[OPUPClient #${this.instanceId}] Registering SEQ=${seq}, map size before=${this.pendingRequests.size}`);
+            }
             this.pendingRequests.set(seq, (pkt) => {
                 clearTimeout(timeout);
                 if (pkt.flags & 0x02) { // Error flag
@@ -136,35 +138,55 @@ export class OPUPClient {
         });
     }
 
-    // Buffer for incoming data
-    private rxBuffer: number[] = [];
-    private readonly MAX_BUFFER_SIZE = 8192; // Limit buffer to 8KB
+    // Preallocated buffer for incoming data (avoids number[]/splice overhead)
+    private rxBuffer = new Uint8Array(16384);
+    private rxLen = 0;
+    public debug = false;
 
     private handleData(chunk: Uint8Array) {
-        // Prevent buffer overflow
-        if (this.rxBuffer.length + chunk.length > this.MAX_BUFFER_SIZE) {
-            // Buffer too large, clear it to prevent freeze
-            this.rxBuffer = [];
-            return;
+        if (this.rxLen + chunk.length > this.rxBuffer.length) {
+            // Buffer too large, reset to prevent freeze
+            this.rxLen = 0;
+            if (chunk.length > this.rxBuffer.length) {
+                return;
+            }
         }
 
-        // Append to buffer
-        this.rxBuffer.push(...chunk);
+        this.rxBuffer.set(chunk, this.rxLen);
+        this.rxLen += chunk.length;
 
-        // Process buffer
         this.processBuffer();
+    }
+
+    private consumeBytes(count: number) {
+        const remaining = this.rxLen - count;
+        if (remaining > 0) {
+            this.rxBuffer.copyWithin(0, count, this.rxLen);
+        }
+        this.rxLen = remaining;
     }
 
     private processBuffer() {
         let iterations = 0;
         const MAX_ITERATIONS = 100; // Prevent infinite loop
 
-        while (this.rxBuffer.length >= 6 && iterations < MAX_ITERATIONS) {
+        while (this.rxLen >= 6 && iterations < MAX_ITERATIONS) {
             iterations++;
 
             // Look for SOF
             if (this.rxBuffer[0] !== OPUP_SOF) {
-                this.rxBuffer.shift();
+                let sofIdx = -1;
+                for (let i = 1; i < this.rxLen; i++) {
+                    if (this.rxBuffer[i] === OPUP_SOF) {
+                        sofIdx = i;
+                        break;
+                    }
+                }
+                if (sofIdx === -1) {
+                    this.rxLen = 0;
+                    return;
+                }
+                this.consumeBytes(sofIdx);
                 continue;
             }
 
@@ -177,54 +199,48 @@ export class OPUPClient {
             // Sanity check on length
             if (len > 4096) {
                 // Invalid length, discard this SOF and continue
-                this.rxBuffer.shift();
+                this.consumeBytes(1);
                 continue;
             }
 
-            // Check if we have full packet (Header + Payload + CRC)
-            if (this.rxBuffer.length < 6 + len + 4) {
+            const frameSize = 6 + len + 4;
+            if (this.rxLen < frameSize) {
                 return; // Wait for more data
             }
 
-            // Extract Packet
-            const packetData = this.rxBuffer.slice(0, 6 + len + 4);
-            const payload = new Uint8Array(packetData.slice(6, 6 + len));
+            // Verify CRC32 without copying
+            const receivedCRC = ((this.rxBuffer[6 + len] |
+                (this.rxBuffer[6 + len + 1] << 8) |
+                (this.rxBuffer[6 + len + 2] << 16) |
+                (this.rxBuffer[6 + len + 3] << 24)) >>> 0);
+            const calculatedCRC = calculateCRC32(this.rxBuffer.subarray(0, 6 + len));
 
-            // Verify CRC32
-            const receivedCRC = ((packetData[6 + len] |
-                (packetData[6 + len + 1] << 8) |
-                (packetData[6 + len + 2] << 16) |
-                (packetData[6 + len + 3] << 24)) >>> 0); // Force unsigned
-            const calculatedCRC = calculateCRC32(new Uint8Array(packetData.slice(0, 6 + len)));
-
-            console.log(`Packet: SEQ=${seq} CMD=0x${cmd.toString(16)} LEN=${len} CRC_RX=0x${receivedCRC.toString(16)} CRC_CALC=0x${calculatedCRC.toString(16)}`);
+            if (this.debug) {
+                console.log(`Packet: SEQ=${seq} CMD=0x${cmd.toString(16)} LEN=${len} CRC_RX=0x${receivedCRC.toString(16)} CRC_CALC=0x${calculatedCRC.toString(16)}`);
+            }
 
             if (receivedCRC !== calculatedCRC) {
                 console.error(`CRC MISMATCH! Discarding packet.`);
-                this.rxBuffer.splice(0, 6 + len + 4);
+                this.consumeBytes(1);
                 continue;
             }
 
-            // Remove from buffer
-            this.rxBuffer.splice(0, 6 + len + 4);
+            // Copy payload out before consuming
+            const payload = this.rxBuffer.slice(6, 6 + len);
+            this.consumeBytes(frameSize);
 
             // Handle Response
-            console.log(`[OPUPClient #${this.instanceId}] Looking for pending request SEQ=${seq}, has=${this.pendingRequests.has(seq)}, map size=${this.pendingRequests.size}`);
-            if (this.pendingRequests.has(seq)) {
-                const resolver = this.pendingRequests.get(seq);
-                if (resolver) {
-                    console.log(`Resolving request SEQ=${seq}`);
-                    resolver({ seq, cmd, flags, payload });
-                    this.pendingRequests.delete(seq);
-                }
+            const resolver = this.pendingRequests.get(seq);
+            if (resolver) {
+                resolver({ seq, cmd, flags, payload });
+                this.pendingRequests.delete(seq);
             }
         }
     }
 }
 
-// CRC32 calculation (IEEE 802.3 polynomial)
-function calculateCRC32(data: Uint8Array): number {
-    const crc32Table = new Uint32Array([
+// Static CRC32 lookup table (IEEE 802.3 reflected polynomial 0xEDB88320)
+const CRC32_TABLE = new Uint32Array([
         0x00000000, 0x77073096, 0xee0e612c, 0x990951ba, 0x076dc419, 0x706af48f,
         0xe963a535, 0x9e6495a3, 0x0edb8832, 0x79dcb8a4, 0xe0d5e91e, 0x97d2d988,
         0x09b64c2b, 0x7eb17cbd, 0xe7b82d07, 0x90bf1d91, 0x1db71064, 0x6ab020f2,
@@ -267,13 +283,14 @@ function calculateCRC32(data: Uint8Array): number {
         0x40df0b66, 0x37d83bf0, 0xa9bcae53, 0xdebb9ec5, 0x47b2cf7f, 0x30b5ffe9,
         0xbdbdf21c, 0xcabac28a, 0x53b39330, 0x24b4a3a6, 0xbad03605, 0xcdd70693,
         0x54de5729, 0x23d967bf, 0xb3667a2e, 0xc4614ab8, 0x5d681b02, 0x2a6f2b94,
-        0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d
-    ]);
+    0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d
+]);
 
+export function calculateCRC32(data: Uint8Array): number {
     let crc = 0xFFFFFFFF;
     for (let i = 0; i < data.length; i++) {
         const index = (crc ^ data[i]) & 0xFF;
-        crc = (crc >>> 8) ^ crc32Table[index];
+        crc = (crc >>> 8) ^ CRC32_TABLE[index];
     }
     return (crc ^ 0xFFFFFFFF) >>> 0;
 }
