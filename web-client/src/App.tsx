@@ -213,10 +213,13 @@ function App() {
         try {
             const startTime = Date.now();
             const totalSize = selectedChip.size;
-            // Chunk size: I2C limited by buffer (usually 32-64 on device), SPI can be larger.
-            // Using 64 bytes is safe for all.
-            const chunkSize = 256;
+            // I2C is limited by buffer size; SPI supports full 4KB OPUP frames.
+            const chunkSize = mode === 'SPI' ? 4096 : 256;
+            const addrPlan = mode === 'SPI'
+                ? chooseFlashAddressing(selectedChip.size, selectedChip.jedecId)
+                : null;
             const newData = new Uint8Array(totalSize);
+            let lastProgress = -1;
 
             for (let addr = 0; addr < totalSize; addr += chunkSize) {
                 const len = Math.min(chunkSize, totalSize - addr);
@@ -260,12 +263,8 @@ function App() {
                     const resp = await opupClient.sendCommand(OpupCmd.I2C_READ, readPayload);
                     newData.set(resp.payload, addr);
 
-                } else if (mode === 'SPI') {
-                    // QSPI_READ (0x26)
-                    // Request: [Cmd:1][AddrLen:1][Addr:3-4(LE)][Dummy:1][ReadLen:2(LE)]
-                    const addrPlan = chooseFlashAddressing(selectedChip.size, selectedChip.jedecId);
+                } else if (mode === 'SPI' && addrPlan) {
                     const payload = buildQspiReadPayload(addrPlan, addr, len, 0);
-
                     const resp = await opupClient.sendCommand(OpupCmd.QSPI_READ, payload);
                     newData.set(resp.payload, addr);
                 } else {
@@ -273,15 +272,17 @@ function App() {
                 }
 
                 const p = Math.floor(((addr + len) / totalSize) * 100);
-                setProgress(p);
-
-                // Yield to keep UI responsive
-                if (addr % 4096 === 0) await delay(1);
+                if (p !== lastProgress) {
+                    lastProgress = p;
+                    setProgress(p);
+                    await delay(0);
+                }
             }
 
             setMemoryData(newData);
-            const duration = ((Date.now() - startTime) / 1000).toFixed(2);
-            handleLog(`Read Complete in ${duration}s`);
+            const elapsedSec = (Date.now() - startTime) / 1000;
+            const kbps = elapsedSec > 0 ? (totalSize / 1024 / elapsedSec).toFixed(1) : '0.0';
+            handleLog(`Read Complete in ${elapsedSec.toFixed(2)}s (${kbps} KiB/s)`);
         } catch (err: any) {
             handleLog(`Read Failed: ${err.message}`);
             console.error(err);
@@ -382,8 +383,12 @@ function App() {
             // ... [Verify Logic similar to Read, omitted to save token space if unchanged, but I should probably update it]
             // I'll copy the Read logic and modify for verify
             const totalSize = selectedChip.size;
-            const chunkSize = 256;
+            const chunkSize = mode === 'SPI' ? 4096 : 256;
+            const addrPlan = mode === 'SPI'
+                ? chooseFlashAddressing(selectedChip.size, selectedChip.jedecId)
+                : null;
             let errors = 0;
+            let lastProgress = -1;
 
             for (let addr = 0; addr < totalSize; addr += chunkSize) {
                 const len = Math.min(chunkSize, totalSize - addr);
@@ -406,8 +411,7 @@ function App() {
                     const rp = new Uint8Array(3); rp[0] = devAddr; rp[1] = len & 0xFF; rp[2] = (len >> 8) & 0xFF;
                     const pkt = await opupClient.sendCommand(OpupCmd.I2C_READ, rp);
                     chipData = pkt.payload;
-                } else if (mode === 'SPI') {
-                    const addrPlan = chooseFlashAddressing(selectedChip.size, selectedChip.jedecId);
+                } else if (mode === 'SPI' && addrPlan) {
                     const p = buildQspiReadPayload(addrPlan, addr, len, 0);
                     const pkt = await opupClient.sendCommand(OpupCmd.QSPI_READ, p);
                     chipData = pkt.payload;
@@ -423,8 +427,12 @@ function App() {
                 }
                 if (errors > 20) throw new Error("Too many errors");
 
-                setProgress(Math.floor((addr / totalSize) * 100));
-                if (addr % 4096 === 0) await delay(1);
+                const p = Math.floor(((addr + len) / totalSize) * 100);
+                if (p !== lastProgress) {
+                    lastProgress = p;
+                    setProgress(p);
+                    await delay(0);
+                }
             }
 
             if (errors === 0) handleLog("Verification OK");
