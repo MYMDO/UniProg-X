@@ -55,3 +55,9 @@ struct SPISettings {
   SPISettings() {}
   SPISettings(uint32_t, uint8_t, uint8_t) {}
 };
+
+struct HostRP2040 {
+  uint32_t freeHeap = 200000;
+  uint32_t getFreeHeap() const { return freeHeap; }
+};
+extern HostRP2040 rp2040;

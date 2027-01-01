@@ -194,14 +194,15 @@ class OPUPClient:
     def get_status(self):
         """Get device status"""
         ok, payload = self.send_command(OpupCmd.SYS_GET_STATUS)
-        if ok and len(payload) >= 9:
+        if ok and len(payload) >= 5:
             status = payload[0]
             uptime = struct.unpack('<I', payload[1:5])[0]
-            free_ram = struct.unpack('<I', payload[5:9])[0]
             status_str = ['Idle', 'Busy', 'Error'][status] if status < 3 else 'Unknown'
             print(f"Status: {status_str}")
             print(f"Uptime: {uptime}ms ({uptime/1000:.1f}s)")
-            print(f"Free RAM: {free_ram} bytes")
+            if len(payload) >= 9:
+                free_ram = struct.unpack('<I', payload[5:9])[0]
+                print(f"Free RAM: {free_ram} bytes")
             return True
         return False
     

@@ -29,7 +29,9 @@ public:
       respData[0] = 0; // Idle
       uint32_t uptime = millis();
       memcpy(&respData[1], &uptime, 4);
-      respLen = 5;
+      uint32_t freeRam = rp2040.getFreeHeap();
+      memcpy(&respData[5], &freeRam, 4);
+      respLen = 9;
       return true;
     }
     case OpupCmd::SYS_GPIO_TEST: {

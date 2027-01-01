@@ -18,6 +18,7 @@
 
 uint32_t g_millis = 0;
 HostSerial Serial;
+HostRP2040 rp2040;
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -419,6 +420,30 @@ static void test_qspi_4byte_addr() {
   CHECK(g_log.has("dummy:0"));
 }
 
+static void test_sys_get_status() {
+  TestEnv env;
+  g_millis = 123456;
+  rp2040.freeHeap = 198765;
+  Serial.push(build_frame(0x90, OpupCmd::SYS_GET_STATUS, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x90);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 9);
+    if (frames[0].payload.size() == 9) {
+      CHECK(frames[0].payload[0] == 0);
+      uint32_t uptime = 0, freeRam = 0;
+      memcpy(&uptime, &frames[0].payload[1], 4);
+      memcpy(&freeRam, &frames[0].payload[5], 4);
+      CHECK(uptime == 123456u);
+      CHECK(freeRam == 198765u);
+    }
+  }
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -431,6 +456,7 @@ int main() {
   test_qspi_bounds();
   test_send_error_long_msg();
   test_qspi_4byte_addr();
+  test_sys_get_status();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }
