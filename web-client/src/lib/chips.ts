@@ -1,98 +1,113 @@
 import { QSPIMode } from './opup';
+import spiFlashDb from '../../../shared/chipdb/spi_flash.json';
+import i2cEepromDb from '../../../shared/chipdb/i2c_eeprom.json';
+import avrDb from '../../../shared/chipdb/avr.json';
+import mcuDb from '../../../shared/chipdb/mcu.json';
+
+export type ChipType = 'SPI' | 'I2C' | 'AVR' | 'STM32';
 
 export interface ChipDef {
     name: string;
-    type: 'I2C' | 'SPI' | 'AVR' | 'STM32';
+    manufacturer: string;
+    type: ChipType;
     size: number; // in bytes
     pageSize: number; // in bytes
-    address?: number; // I2C address
-
-    // QSPI capabilities (for SPI Flash only)
-    qspiModes?: QSPIMode[]; // Supported QSPI modes
+    sectorSize?: number;
+    blockSize?: number;
+    voltageMv?: number;
+    maxFreq?: number;
+    address?: number; // I2C 7-bit address
+    jedec?: [number, number, number]; // [mfr, memType, capCode]
     jedecId?: number; // JEDEC manufacturer ID (e.g., 0xEF for Winbond)
+    signature?: string; // AVR signature hex
+    idcode?: string; // SWD IDCODE hex
+    package?: string;
+    notes?: string;
+    qspiModes?: QSPIMode[];
 }
 
+const DEFAULT_QSPI_MODES_FULL = [
+    QSPIMode.STANDARD,
+    QSPIMode.DUAL_OUT,
+    QSPIMode.DUAL_IO,
+    QSPIMode.QUAD_OUT,
+    QSPIMode.QUAD_IO,
+    QSPIMode.QPI,
+];
+
+function parseHexByte(h: string): number {
+    return parseInt(h, 16) & 0xff;
+}
+
+function getQspiModesForMfr(mfr: number): QSPIMode[] {
+    if (mfr === 0xef || mfr === 0xc8) {
+        return DEFAULT_QSPI_MODES_FULL;
+    }
+    if (mfr === 0xc2) {
+        return [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO];
+    }
+    return [QSPIMode.STANDARD, QSPIMode.DUAL_OUT];
+}
+
+const spiChips: ChipDef[] = spiFlashDb.chips.map((c) => {
+    const jedec: [number, number, number] = [
+        parseHexByte(c.jedec[0]),
+        parseHexByte(c.jedec[1]),
+        parseHexByte(c.jedec[2]),
+    ];
+    return {
+        name: c.name,
+        manufacturer: c.manufacturer,
+        type: 'SPI',
+        size: c.size,
+        pageSize: c.page_size,
+        sectorSize: c.sector_size,
+        blockSize: c.block_size,
+        voltageMv: c.voltage,
+        maxFreq: c.max_freq,
+        jedec,
+        jedecId: jedec[0],
+        qspiModes: getQspiModesForMfr(jedec[0]),
+    };
+});
+
+const i2cChips: ChipDef[] = i2cEepromDb.chips.map((c) => ({
+    name: c.name,
+    manufacturer: c.manufacturer || 'Generic',
+    type: 'I2C',
+    size: c.size,
+    pageSize: c.page_size ?? 8,
+    address: c.address && c.address.length > 0 ? parseHexByte(c.address[0]) : 0x50,
+    voltageMv: 3300,
+}));
+
+const avrChips: ChipDef[] = avrDb.chips.map((c) => ({
+    name: c.name,
+    manufacturer: c.manufacturer || 'Microchip',
+    type: 'AVR',
+    size: c.flash_size,
+    pageSize: 128,
+    signature: c.signature ? c.signature.join(' ') : undefined,
+    package: c.package,
+    notes: c.notes,
+}));
+
+const mcuChips: ChipDef[] = mcuDb.chips.map((c) => ({
+    name: c.name,
+    manufacturer: c.manufacturer || 'Unknown',
+    type: 'STM32',
+    size: c.flash_size,
+    pageSize: 1024,
+    idcode: c.idcode,
+    package: c.package,
+    notes: c.notes,
+}));
+
 export const CHIP_DB: ChipDef[] = [
-    // I2C EEPROMs - 24CXX Series (Atmel/Microchip)
-    { name: '24C01', type: 'I2C', size: 128, pageSize: 8, address: 0x50 },
-    { name: '24C02', type: 'I2C', size: 256, pageSize: 8, address: 0x50 },
-    { name: '24C04', type: 'I2C', size: 512, pageSize: 16, address: 0x50 },
-    { name: '24C08', type: 'I2C', size: 1024, pageSize: 16, address: 0x50 },
-    { name: '24C16', type: 'I2C', size: 2048, pageSize: 16, address: 0x50 },
-    { name: '24C32', type: 'I2C', size: 4096, pageSize: 32, address: 0x50 },
-    { name: '24C64', type: 'I2C', size: 8192, pageSize: 32, address: 0x50 },
-    { name: '24C128', type: 'I2C', size: 16384, pageSize: 64, address: 0x50 },
-    { name: '24C256', type: 'I2C', size: 32768, pageSize: 64, address: 0x50 },
-    { name: '24C512', type: 'I2C', size: 65536, pageSize: 128, address: 0x50 },
-
-    // I2C EEPROMs - AT24CXX Series (Atmel)
-    { name: 'AT24C01', type: 'I2C', size: 128, pageSize: 8, address: 0x50 },
-    { name: 'AT24C02', type: 'I2C', size: 256, pageSize: 8, address: 0x50 },
-    { name: 'AT24C04', type: 'I2C', size: 512, pageSize: 16, address: 0x50 },
-    { name: 'AT24C08', type: 'I2C', size: 1024, pageSize: 16, address: 0x50 },
-    { name: 'AT24C16', type: 'I2C', size: 2048, pageSize: 16, address: 0x50 },
-    { name: 'AT24C32', type: 'I2C', size: 4096, pageSize: 32, address: 0x50 },
-    { name: 'AT24C64', type: 'I2C', size: 8192, pageSize: 32, address: 0x50 },
-    { name: 'AT24C128', type: 'I2C', size: 16384, pageSize: 64, address: 0x50 },
-    { name: 'AT24C256', type: 'I2C', size: 32768, pageSize: 64, address: 0x50 },
-    { name: 'AT24C512', type: 'I2C', size: 65536, pageSize: 128, address: 0x50 },
-
-    // SPI Flash - Winbond W25QXX Series (Dual/Quad SPI & QPI support)
-    {
-        name: 'W25Q16', type: 'SPI', size: 2 * 1024 * 1024, pageSize: 256, jedecId: 0xEF,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.DUAL_IO, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO, QSPIMode.QPI]
-    },
-    {
-        name: 'W25Q32', type: 'SPI', size: 4 * 1024 * 1024, pageSize: 256, jedecId: 0xEF,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.DUAL_IO, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO, QSPIMode.QPI]
-    },
-    {
-        name: 'W25Q64', type: 'SPI', size: 8 * 1024 * 1024, pageSize: 256, jedecId: 0xEF,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.DUAL_IO, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO, QSPIMode.QPI]
-    },
-    {
-        name: 'W25Q128', type: 'SPI', size: 16 * 1024 * 1024, pageSize: 256, jedecId: 0xEF,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.DUAL_IO, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO, QSPIMode.QPI]
-    },
-    {
-        name: 'W25Q256', type: 'SPI', size: 32 * 1024 * 1024, pageSize: 256, jedecId: 0xEF,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.DUAL_IO, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO, QSPIMode.QPI]
-    },
-
-    // SPI Flash - Macronix MX25LXXX Series (Quad support)
-    {
-        name: 'MX25L6433F', type: 'SPI', size: 8 * 1024 * 1024, pageSize: 256, jedecId: 0xC2,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO]
-    },
-    {
-        name: 'MX25L12835F', type: 'SPI', size: 16 * 1024 * 1024, pageSize: 256, jedecId: 0xC2,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO]
-    },
-
-    // SPI Flash - GigaDevice GD25QXX Series (Dual/Quad/QPI support)
-    {
-        name: 'GD25Q64C', type: 'SPI', size: 8 * 1024 * 1024, pageSize: 256, jedecId: 0xC8,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.DUAL_IO, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO, QSPIMode.QPI]
-    },
-    {
-        name: 'GD25Q128C', type: 'SPI', size: 16 * 1024 * 1024, pageSize: 256, jedecId: 0xC8,
-        qspiModes: [QSPIMode.STANDARD, QSPIMode.DUAL_OUT, QSPIMode.DUAL_IO, QSPIMode.QUAD_OUT, QSPIMode.QUAD_IO, QSPIMode.QPI]
-    },
-
-    // SPI Flash - Legacy naming (Standard SPI only for compatibility)
-    { name: '25Q16', type: 'SPI', size: 2 * 1024 * 1024, pageSize: 256, qspiModes: [QSPIMode.STANDARD] },
-    { name: '25Q32', type: 'SPI', size: 4 * 1024 * 1024, pageSize: 256, qspiModes: [QSPIMode.STANDARD] },
-    { name: '25Q64', type: 'SPI', size: 8 * 1024 * 1024, pageSize: 256, qspiModes: [QSPIMode.STANDARD] },
-    { name: '25Q128', type: 'SPI', size: 16 * 1024 * 1024, pageSize: 256, qspiModes: [QSPIMode.STANDARD] },
-
-    // AVR Microcontrollers
-    { name: 'ATmega328P', type: 'AVR', size: 32 * 1024, pageSize: 128 },
-    { name: 'ATmega168', type: 'AVR', size: 16 * 1024, pageSize: 128 },
-    { name: 'ATtiny85', type: 'AVR', size: 8 * 1024, pageSize: 64 },
-
-    // STM32 Microcontrollers
-    { name: 'STM32F103C8', type: 'STM32', size: 64 * 1024, pageSize: 1024 },
-    { name: 'STM32F103CB', type: 'STM32', size: 128 * 1024, pageSize: 1024 },
+    ...spiChips,
+    ...i2cChips,
+    ...avrChips,
+    ...mcuChips,
 ];
 
 /**
@@ -106,24 +121,36 @@ export function capacityFromJedec(capId: number): number | undefined {
 }
 
 /**
- * Identify an SPI NOR flash chip by JEDEC ID (manufacturer + capacity).
- * Never returns a chip with a mismatched capacity.
+ * Identify an SPI NOR flash chip by full 3-byte JEDEC ID, falling back to
+ * manufacturer+capacity match, and finally a generic entry with exact size.
  */
 export function identifySpiChip(
     manId: number,
-    _typeId: number,
+    typeId: number,
     capId: number
 ): ChipDef | undefined {
+    const exact3 = CHIP_DB.find(
+        (c) =>
+            c.type === 'SPI' &&
+            c.jedec &&
+            c.jedec[0] === manId &&
+            c.jedec[1] === typeId &&
+            c.jedec[2] === capId
+    );
+    if (exact3) {
+        return exact3;
+    }
+
     const capacity = capacityFromJedec(capId);
     if (capacity === undefined) {
         return undefined;
     }
 
-    const exact = CHIP_DB.find(
+    const byMfrSize = CHIP_DB.find(
         (c) => c.type === 'SPI' && c.jedecId === manId && c.size === capacity
     );
-    if (exact) {
-        return exact;
+    if (byMfrSize) {
+        return byMfrSize;
     }
 
     const manHex = manId.toString(16).toUpperCase().padStart(2, '0');
@@ -134,12 +161,33 @@ export function identifySpiChip(
 
     return {
         name: `SPI_${manHex}_${sizeLabel}`,
+        manufacturer: `0x${manHex}`,
         type: 'SPI',
         size: capacity,
         pageSize: 256,
+        jedec: [manId, typeId, capId],
         jedecId: manId,
         qspiModes: [QSPIMode.STANDARD],
     };
+}
+
+export function formatBytes(bytes: number): string {
+    if (bytes >= 1024 * 1024) {
+        const mib = bytes / (1024 * 1024);
+        return `${Number.isInteger(mib) ? mib : mib.toFixed(1)} MiB`;
+    }
+    if (bytes >= 1024) {
+        const kib = bytes / 1024;
+        return `${Number.isInteger(kib) ? kib : kib.toFixed(1)} KiB`;
+    }
+    return `${bytes} B`;
+}
+
+export function is3v3Safe(chip?: ChipDef | null): boolean {
+    if (!chip || chip.voltageMv === undefined) {
+        return true;
+    }
+    return chip.voltageMv === 3300;
 }
 
 /**

@@ -8,6 +8,7 @@ export enum OpupCmd {
     SYS_GET_CAPS = 0x02,
     SYS_GET_STATUS = 0x03,
     SYS_RESET = 0x04,
+    SYS_GPIO_TEST = 0x05,
 
     I2C_SCAN = 0x10,
     I2C_READ = 0x11,
@@ -55,12 +56,43 @@ export interface OpupPacket {
     payload: Uint8Array;
 }
 
+export interface OpupBusEvent {
+    id: number;
+    ts: number;
+    dir: 'TX' | 'RX';
+    seq: number;
+    cmd: number;
+    flags: number;
+    len: number;
+    crcOk: boolean;
+    preview: string;
+}
+
+export function getOpupCmdName(cmd: number): string {
+    return OpupCmd[cmd] || `0x${cmd.toString(16).toUpperCase().padStart(2, '0')}`;
+}
+
+export function formatHexPreview(data: Uint8Array, maxBytes = 16): string {
+    const n = Math.min(data.length, maxBytes);
+    const parts: string[] = [];
+    for (let i = 0; i < n; i++) {
+        parts.push(data[i].toString(16).toUpperCase().padStart(2, '0'));
+    }
+    return data.length > maxBytes ? `${parts.join(' ')} …` : parts.join(' ');
+}
+
 export class OPUPClient {
     private static instanceCounter = 0;
     private instanceId: number;
     private seqCounter: number = 1;
     private pendingRequests: Map<number, (pkt: OpupPacket) => void> = new Map();
     private transport: OPUPTransport;
+    private monitorCb: ((ev: OpupBusEvent) => void) | null = null;
+    private eventId = 0;
+
+    public setMonitor(cb: ((ev: OpupBusEvent) => void) | null) {
+        this.monitorCb = cb;
+    }
 
     constructor(transport: OPUPTransport) {
         this.instanceId = ++OPUPClient.instanceCounter;
@@ -134,6 +166,19 @@ export class OPUPClient {
             packet[6 + payload.length + 3] = (crc >> 24) & 0xFF;
 
             // Send packet
+            if (this.monitorCb) {
+                this.monitorCb({
+                    id: ++this.eventId,
+                    ts: Date.now(),
+                    dir: 'TX',
+                    seq,
+                    cmd,
+                    flags: 0,
+                    len: payload.length,
+                    crcOk: true,
+                    preview: formatHexPreview(payload),
+                });
+            }
             this.transport.write(packet);
         });
     }
@@ -220,6 +265,19 @@ export class OPUPClient {
             }
 
             if (receivedCRC !== calculatedCRC) {
+                if (this.monitorCb) {
+                    this.monitorCb({
+                        id: ++this.eventId,
+                        ts: Date.now(),
+                        dir: 'RX',
+                        seq,
+                        cmd,
+                        flags,
+                        len,
+                        crcOk: false,
+                        preview: 'CRC MISMATCH',
+                    });
+                }
                 console.error(`CRC MISMATCH! Discarding packet.`);
                 this.consumeBytes(1);
                 continue;
@@ -228,6 +286,20 @@ export class OPUPClient {
             // Copy payload out before consuming
             const payload = this.rxBuffer.slice(6, 6 + len);
             this.consumeBytes(frameSize);
+
+            if (this.monitorCb) {
+                this.monitorCb({
+                    id: ++this.eventId,
+                    ts: Date.now(),
+                    dir: 'RX',
+                    seq,
+                    cmd,
+                    flags,
+                    len,
+                    crcOk: true,
+                    preview: formatHexPreview(payload),
+                });
+            }
 
             // Handle Response
             const resolver = this.pendingRequests.get(seq);

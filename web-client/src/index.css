@@ -2,8 +2,94 @@
 @tailwind components;
 @tailwind utilities;
 
-html, body, #root {
+:root {
+  --fx-void: #020408;
+  --fx-deep: #050c14;
+  --fx-panel: #080f1a;
+  --fx-card: #0c1624;
+  --fx-elevated: #101e30;
+  --fx-hover: #162436;
+
+  --fx-green: #00ff88;
+  --fx-green-ghost: rgba(0, 255, 136, 0.08);
+  --fx-cyan: #00d4ff;
+  --fx-cyan-ghost: rgba(0, 212, 255, 0.08);
+  --fx-amber: #ffaa00;
+  --fx-red: #ff3355;
+
+  --fx-text: #e8f4ff;
+  --fx-text-2: #7a9ab8;
+  --fx-text-3: #3d5a70;
+
+  --fx-border: rgba(0, 212, 255, 0.14);
+  --fx-border-active: rgba(0, 255, 136, 0.45);
+}
+
+html,
+body,
+#root {
   height: 100%;
   margin: 0;
-  overflow: hidden; /* Prevent window scroll */
+  padding: 0;
+  background: var(--fx-void);
+  color: var(--fx-text);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.fx-panel {
+  background: var(--fx-panel);
+  border-color: var(--fx-border);
+}
+
+.fx-card {
+  background: var(--fx-card);
+  border: 1px solid var(--fx-border);
+  border-radius: 4px;
+}
+
+.fx-btn {
+  border-radius: 4px;
+  border: 1px solid var(--fx-border);
+  background: var(--fx-card);
+  color: var(--fx-text);
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.fx-btn:hover:not(:disabled) {
+  background: var(--fx-hover);
+  border-color: rgba(0, 212, 255, 0.35);
+}
+
+.fx-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.fx-progress {
+  height: 4px;
+  background: var(--fx-elevated);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.fx-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--fx-green), var(--fx-cyan));
+  transition: width 0.15s ease;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: var(--fx-deep);
+}
+::-webkit-scrollbar-thumb {
+  background: #1a2d44;
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 212, 255, 0.4);
 }
