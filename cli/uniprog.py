@@ -10,6 +10,7 @@ import sys
 import argparse
 import hashlib
 import time
+import zlib
 from typing import Optional, Tuple, List
 
 from flash_addr import (
@@ -58,35 +59,23 @@ class OpupCmd:
     SWD_READ = 0x41
     SWD_WRITE = 0x42
 
-# CRC32 Table (same as in protocol)
-CRC32_TABLE = []
-
 def init_crc32_table():
-    global CRC32_TABLE
-    for i in range(256):
-        crc = i
-        for _ in range(8):
-            if crc & 1:
-                crc = (crc >> 1) ^ 0xEDB88320
-            else:
-                crc >>= 1
-        CRC32_TABLE.append(crc)
+    """Kept for backwards compatibility; calculate_crc32 now uses zlib.crc32."""
+    return None
 
 def calculate_crc32(data: bytes) -> int:
-    crc = 0xFFFFFFFF
-    for byte in data:
-        crc = CRC32_TABLE[(crc ^ byte) & 0xFF] ^ (crc >> 8)
-    return crc ^ 0xFFFFFFFF
+    return zlib.crc32(data) & 0xFFFFFFFF
 
 class OPUPClient:
-    def __init__(self, port: str, baudrate: int = 115200, timeout: float = 4.0):
+    def __init__(self, port: str, baudrate: int = 115200, timeout: float = 4.0,
+                 verbose: bool = False):
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
+        self.verbose = verbose
         self.serial: Optional[serial.Serial] = None
         self.seq = 0
         self._addr_info: Optional[dict] = None
-        init_crc32_table()
     
     def connect(self):
         """Connect to UniProg-X"""
@@ -111,7 +100,7 @@ class OPUPClient:
             self.serial.close()
             self.serial = None
     
-    def send_command(self, cmd: int, payload: bytes = b'') -> Tuple[bool, bytes]:
+    def send_command(self, cmd: int, payload: bytes = b'', quiet: bool = False) -> Tuple[bool, bytes]:
         """Send OPUP command and receive response"""
         if not self.serial:
             return False, b''
@@ -134,7 +123,8 @@ class OPUPClient:
         
         # Send
         self.serial.write(packet)
-        print(f"TX: {packet.hex(' ')}")
+        if not quiet:
+            print(f"TX: {packet.hex(' ')}")
         
         # Receive response
         try:
@@ -164,7 +154,8 @@ class OPUPClient:
             full_rx = rx_header + rx_payload
             calc_crc = calculate_crc32(full_rx)
             
-            print(f"RX: {(rx_header + rx_payload + rx_crc_bytes).hex(' ')}")
+            if not quiet:
+                print(f"RX: {(rx_header + rx_payload + rx_crc_bytes).hex(' ')}")
             
             if rx_crc != calc_crc:
                 print(f"✗ CRC mismatch: RX=0x{rx_crc:08x} CALC=0x{calc_crc:08x}")
@@ -305,7 +296,8 @@ class OPUPClient:
         print("✗ Failed to set QSPI mode")
         return False
     
-    def qspi_read(self, cmd: int, addr: int, addr_len: int, dummy: int, read_len: int) -> bytes:
+    def qspi_read(self, cmd: int, addr: int, addr_len: int, dummy: int, read_len: int,
+                  quiet: bool = False) -> bytes:
         """QSPI read operation"""
         # Build payload: [Cmd:1][AddrLen:1][Addr:3-4][DummyCycles:1][ReadLen:2]
         # Firmware expects address in Little-Endian
@@ -316,9 +308,10 @@ class OPUPClient:
         payload += bytes([dummy])
         payload += bytes([read_len & 0xFF, (read_len >> 8) & 0xFF])
         
-        ok, data = self.send_command(OpupCmd.QSPI_READ, payload)
+        ok, data = self.send_command(OpupCmd.QSPI_READ, payload, quiet=quiet)
         if ok:
-            print(f"✓ QSPI read {read_len} bytes from 0x{addr:06X}")
+            if not quiet:
+                print(f"✓ QSPI read {read_len} bytes from 0x{addr:06X}")
             return data
         print("✗ QSPI read failed")
         return b''
@@ -588,7 +581,10 @@ class OPUPClient:
             with open(out_path, "wb") as f:
                 while remaining > 0:
                     n = min(remaining, chunk_max)
-                    data = self.qspi_read(plan.opcodes["read"], cur, plan.addr_len, 0, n)
+                    data = self.qspi_read(
+                        plan.opcodes["read"], cur, plan.addr_len, 0, n,
+                        quiet=not self.verbose
+                    )
                     if len(data) != n:
                         raise RuntimeError(
                             f"Short read at 0x{cur:X}: expected {n}, got {len(data)}"
@@ -1021,7 +1017,7 @@ Examples:
     
     args = parser.parse_args()
     
-    client = OPUPClient(args.port, args.baud, args.timeout)
+    client = OPUPClient(args.port, args.baud, args.timeout, verbose=args.verbose)
     
     if not client.connect():
         sys.exit(1)

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from uniprog import OPUPClient  # noqa: E402
+from uniprog import OPUPClient, calculate_crc32  # noqa: E402
 
 
 class TestStatus(unittest.TestCase):
@@ -46,6 +46,9 @@ class TestStatus(unittest.TestCase):
     def test_default_timeout_4s(self):
         client = OPUPClient("/dev/null")
         self.assertEqual(client.timeout, 4.0)
+
+    def test_crc32_vector(self):
+        self.assertEqual(calculate_crc32(b"123456789"), 0xCBF43926)
 
 
 if __name__ == "__main__":
