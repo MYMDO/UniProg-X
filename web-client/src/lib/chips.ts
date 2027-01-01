@@ -96,6 +96,53 @@ export const CHIP_DB: ChipDef[] = [
 ];
 
 /**
+ * Decode SPI NOR flash capacity in bytes from JEDEC 0x9F capacity code byte.
+ */
+export function capacityFromJedec(capId: number): number | undefined {
+    if (capId >= 0x10 && capId <= 0x22) {
+        return Math.pow(2, capId);
+    }
+    return undefined;
+}
+
+/**
+ * Identify an SPI NOR flash chip by JEDEC ID (manufacturer + capacity).
+ * Never returns a chip with a mismatched capacity.
+ */
+export function identifySpiChip(
+    manId: number,
+    _typeId: number,
+    capId: number
+): ChipDef | undefined {
+    const capacity = capacityFromJedec(capId);
+    if (capacity === undefined) {
+        return undefined;
+    }
+
+    const exact = CHIP_DB.find(
+        (c) => c.type === 'SPI' && c.jedecId === manId && c.size === capacity
+    );
+    if (exact) {
+        return exact;
+    }
+
+    const manHex = manId.toString(16).toUpperCase().padStart(2, '0');
+    const sizeLabel =
+        capacity >= 1024 * 1024
+            ? `${capacity / (1024 * 1024)}MB`
+            : `${capacity / 1024}KB`;
+
+    return {
+        name: `SPI_${manHex}_${sizeLabel}`,
+        type: 'SPI',
+        size: capacity,
+        pageSize: 256,
+        jedecId: manId,
+        qspiModes: [QSPIMode.STANDARD],
+    };
+}
+
+/**
  * Get human-readable name for QSPI mode
  */
 export function getQSPIModeName(mode: QSPIMode): string {

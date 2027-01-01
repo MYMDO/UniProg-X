@@ -7,7 +7,7 @@ import { Header } from './components/Header'
 import { Sidebar as ControlPanel } from './components/Sidebar'
 import { Log as Console } from './components/Log'
 import { AVRFuseEditor } from './components/AVRFuseEditor'
-import { ChipDef, CHIP_DB } from './lib/chips'
+import { ChipDef, CHIP_DB, identifySpiChip } from './lib/chips'
 import {
     buildQspiReadPayload,
     buildQspiWritePayload,
@@ -179,8 +179,8 @@ function App() {
                 const capId = pkt.payload[3]; // Capacity = 2^N bytes usually? Or density code.
                 handleLog(`SPI Detect: ManID=0x${manId.toString(16).toUpperCase()} Type=0x${typeId.toString(16).toUpperCase()} Cap=0x${capId.toString(16).toUpperCase()}`);
 
-                // Match against DB
-                const match = CHIP_DB.find(c => c.jedecId === manId && c.type === 'SPI');
+                // Match against DB using both manufacturer and JEDEC capacity
+                const match = identifySpiChip(manId, typeId, capId);
                 if (match) {
                     handleLog(`Identified: ${match.name}`);
                     setSelectedChip(match);
