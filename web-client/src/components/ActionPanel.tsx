@@ -19,6 +19,8 @@ interface ActionPanelProps {
     connected: boolean;
     isBusy: boolean;
     progress: number;
+    speedKbps: number | null;
+    etaSec: number | null;
     selectedChip: ChipDef;
     qspiMode: QSPIMode;
     lastSha256: string | null;
@@ -39,6 +41,8 @@ export function ActionPanel({
     connected,
     isBusy,
     progress,
+    speedKbps,
+    etaSec,
     selectedChip,
     qspiMode,
     lastSha256,
@@ -238,6 +242,12 @@ export function ActionPanel({
                 <div className="fx-progress">
                     <div className="fx-progress-fill" style={{ width: `${progress}%` }} />
                 </div>
+                {(speedKbps !== null || etaSec !== null) && (
+                    <div className="flex justify-between text-[10px] text-[#00d4ff]">
+                        <span>{speedKbps !== null ? `${speedKbps.toFixed(1)} KiB/s` : ''}</span>
+                        <span>{etaSec !== null && etaSec > 0 ? `ETA ${etaSec.toFixed(0)}s` : ''}</span>
+                    </div>
+                )}
             </div>
 
             {/* SHA-256 */}

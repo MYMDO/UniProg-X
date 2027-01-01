@@ -15,9 +15,13 @@ import { ChipDatabaseView } from './views/ChipDatabaseView';
 import { HexEditorView } from './views/HexEditorView';
 import { BusMonitorView } from './views/BusMonitorView';
 import { DiagnosticsView } from './views/DiagnosticsView';
+import { SecurityView } from './views/SecurityView';
+import { ScriptView } from './views/ScriptView';
+import { ToastContainer, ToastItem, ToastKind } from './components/ToastContainer';
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MAX_MONITOR_EVENTS = 300;
+let toastSeq = 0;
 
 export function App() {
     const [activeTab, setActiveTab] = useState<WorkspaceTab>('hex');
@@ -25,6 +29,9 @@ export function App() {
     const [connected, setConnected] = useState(false);
     const [isBusy, setIsBusy] = useState(false);
     const [progress, setProgress] = useState(0);
+    const [speedKbps, setSpeedKbps] = useState<number | null>(null);
+    const [etaSec, setEtaSec] = useState<number | null>(null);
+    const [toasts, setToasts] = useState<ToastItem[]>([]);
     const [qspiMode, setQspiMode] = useState<QSPIMode>(QSPIMode.STANDARD);
     const [deviceStatus, setDeviceStatus] = useState<DeviceStatus | null>(null);
     const [lastSha256, setLastSha256] = useState<string | null>(null);
@@ -46,6 +53,14 @@ export function App() {
 
     const handleLog = useCallback((msg: string) => {
         setLogs((prev) => [...prev.slice(-299), msg]);
+    }, []);
+
+    const pushToast = useCallback((kind: ToastKind, message: string) => {
+        const id = ++toastSeq;
+        setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+        setTimeout(() => {
+            setToasts((prev) => prev.filter((t) => t.id !== id));
+        }, 3500);
     }, []);
 
     useEffect(() => {
@@ -90,6 +105,7 @@ export function App() {
                 const pkt = await opupClient.sendCommand(OpupCmd.SYS_PING);
                 if (pkt.payload.length >= 2 && pkt.payload[0] === 0xca && pkt.payload[1] === 0xfe) {
                     handleLog('Connection Verified: UniProg-X Online');
+                    pushToast('success', 'UniProg-X connected');
                     await refreshStatus();
                 } else {
                     handleLog('Warning: Unexpected PING response.');
@@ -134,6 +150,7 @@ export function App() {
                 const match = identifySpiChip(manId, typeId, capId);
                 if (match) {
                     handleLog(`Identified: ${match.name}${is3v3Safe(match) ? '' : ' [WARNING: NON-3.3V!]'}`);
+                    pushToast(is3v3Safe(match) ? 'success' : 'warn', `Detected ${match.name}`);
                     setSelectedChip(match);
                     setMemoryData(new Uint8Array(match.size).fill(0xff));
                     setLastSha256(null);
@@ -227,7 +244,13 @@ export function App() {
             const p = Math.floor(((addr + len) / totalSize) * 100);
             if (p !== lastProgress) {
                 lastProgress = p;
+                const elapsedSec = (Date.now() - startTime) / 1000;
+                const doneBytes = addr + len;
+                const rate = elapsedSec > 0 ? doneBytes / 1024 / elapsedSec : 0;
+                const remSec = rate > 0 ? (totalSize - doneBytes) / 1024 / rate : 0;
                 setProgress(p);
+                setSpeedKbps(rate);
+                setEtaSec(remSec);
                 await delay(0);
             }
         }
@@ -235,6 +258,8 @@ export function App() {
         const elapsed = (Date.now() - startTime) / 1000;
         const kbps = elapsed > 0 ? (totalSize / 1024 / elapsed).toFixed(1) : '0.0';
         handleLog(`${label} complete in ${elapsed.toFixed(2)}s (${kbps} KiB/s)`);
+        setSpeedKbps(null);
+        setEtaSec(null);
         return out;
     };
 
@@ -248,12 +273,16 @@ export function App() {
             const digest = await sha256Hex(data);
             setLastSha256(digest);
             handleLog(`SHA-256: ${digest}`);
+            pushToast('success', `Read ${selectedChip.name} complete`);
             setActiveTab('hex');
         } catch (err: any) {
             handleLog(`Read Failed: ${err.message}`);
+            pushToast('error', `Read failed: ${err.message}`);
         } finally {
             setIsBusy(false);
             setProgress(0);
+            setSpeedKbps(null);
+            setEtaSec(null);
         }
     };
 
@@ -272,8 +301,10 @@ export function App() {
             setLastSha256(h1);
             if (h1 === h2) {
                 handleLog('Double Dump MATCH — backup verified.');
+                pushToast('success', 'Double Dump MATCH');
             } else {
                 handleLog('ERROR: Double Dump MISMATCH! Check contacts/power before writing.');
+                pushToast('error', 'Double Dump MISMATCH!');
             }
         } catch (err: any) {
             handleLog(`Double Dump Failed: ${err.message}`);
@@ -459,6 +490,8 @@ export function App() {
                     connected={connected}
                     isBusy={isBusy}
                     progress={progress}
+                    speedKbps={speedKbps}
+                    etaSec={etaSec}
                     selectedChip={selectedChip}
                     qspiMode={qspiMode}
                     lastSha256={lastSha256}
@@ -487,6 +520,12 @@ export function App() {
                     {activeTab === 'chips' && (
                         <ChipDatabaseView selectedChip={selectedChip} onSelectChip={handleSelectChip} />
                     )}
+                    {activeTab === 'security' && (
+                        <SecurityView connected={connected} opupClient={opupClient} onLog={handleLog} />
+                    )}
+                    {activeTab === 'scripts' && (
+                        <ScriptView connected={connected} opupClient={opupClient} onLog={handleLog} />
+                    )}
                     {activeTab === 'monitor' && (
                         <BusMonitorView
                             recording={monitorRecording}
@@ -508,6 +547,10 @@ export function App() {
                     <ConsolePanel logs={logs} onClear={() => setLogs([])} />
                 )}
             </div>
+            <ToastContainer
+                toasts={toasts}
+                onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+            />
         </div>
     );
 }

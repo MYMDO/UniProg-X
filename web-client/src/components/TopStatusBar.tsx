@@ -1,15 +1,17 @@
 import {
     Activity,
+    Code2,
     Database,
     FileCode2,
     PanelRight,
     Plug,
+    ShieldCheck,
     Terminal,
     Unplug,
 } from 'lucide-react';
 import { CHIP_DB } from '../lib/chips';
 
-export type WorkspaceTab = 'hex' | 'chips' | 'monitor' | 'diagnostics';
+export type WorkspaceTab = 'hex' | 'chips' | 'security' | 'scripts' | 'monitor' | 'diagnostics';
 
 export interface DeviceStatus {
     statusCode: number;
@@ -41,8 +43,10 @@ function formatUptime(ms: number): string {
 const TABS: { id: WorkspaceTab; label: string; icon: typeof FileCode2 }[] = [
     { id: 'hex', label: 'Hex', icon: FileCode2 },
     { id: 'chips', label: `Chip DB (${CHIP_DB.length})`, icon: Database },
-    { id: 'monitor', label: 'Bus Monitor', icon: Activity },
-    { id: 'diagnostics', label: 'Diagnostics', icon: Terminal },
+    { id: 'security', label: 'Security', icon: ShieldCheck },
+    { id: 'scripts', label: 'Scripts', icon: Code2 },
+    { id: 'monitor', label: 'Bus', icon: Activity },
+    { id: 'diagnostics', label: 'Diag', icon: Terminal },
 ];
 
 export function TopStatusBar({
