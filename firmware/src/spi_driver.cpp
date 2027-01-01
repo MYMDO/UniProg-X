@@ -53,6 +53,12 @@ void SPIDriver::transfer(uint8_t cs_pin, uint8_t *data, uint16_t len) {
     cs_pin = Board::PIN_SPI_CS; // Default to GP17 if 0 is passed
   }
 
+  // Keep /WP and /HOLD inactive (HIGH) for standard SPI transfers
+  pinMode(Board::PIN_QSPI_IO2, OUTPUT);
+  pinMode(Board::PIN_QSPI_IO3, OUTPUT);
+  digitalWrite(Board::PIN_QSPI_IO2, HIGH);
+  digitalWrite(Board::PIN_QSPI_IO3, HIGH);
+
   // Restore hardware SPI0 pin mux in case QSPI/bit-bang switched pins to GPIO
   SPI.setRX(Board::PIN_SPI_MISO);
   SPI.setTX(Board::PIN_SPI_MOSI);
@@ -103,6 +109,12 @@ void SPIDriver::bitbangTransfer(uint8_t cs_pin, uint8_t *data, uint16_t len) {
   if (cs_pin == 0) {
     cs_pin = Board::PIN_SPI_CS;
   }
+
+  // Keep /WP and /HOLD inactive (HIGH) for standard SPI transfers
+  pinMode(Board::PIN_QSPI_IO2, OUTPUT);
+  pinMode(Board::PIN_QSPI_IO3, OUTPUT);
+  digitalWrite(Board::PIN_QSPI_IO2, HIGH);
+  digitalWrite(Board::PIN_QSPI_IO3, HIGH);
 
   // Set pins for bit-bang mode
   pinMode(Board::PIN_SPI_MOSI, OUTPUT);

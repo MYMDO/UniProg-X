@@ -109,6 +109,16 @@ void QSPIDriver::csLow() {
   pinMode(QSPI_PIN_CLK, OUTPUT);
   digitalWrite(QSPI_PIN_CLK, LOW);
   pinMode(QSPI_PIN_CS, OUTPUT);
+
+  if (_mode == QSPIMode::STANDARD || _mode == QSPIMode::DUAL_OUT ||
+      _mode == QSPIMode::DUAL_IO) {
+    // Keep /WP and /HOLD inactive (HIGH) in 1-bit and 2-bit modes
+    pinMode(QSPI_PIN_IO2, OUTPUT);
+    pinMode(QSPI_PIN_IO3, OUTPUT);
+    digitalWrite(QSPI_PIN_IO2, HIGH);
+    digitalWrite(QSPI_PIN_IO3, HIGH);
+  }
+
   digitalWrite(QSPI_PIN_CS, LOW);
 }
 
@@ -278,7 +288,26 @@ void QSPIDriver::sendAddress(uint32_t addr, uint8_t len) {
 }
 
 void QSPIDriver::sendDummyCycles(uint8_t cycles) {
-  setIOsInput(); // Tri-state during dummy cycles
+  if (cycles == 0)
+    return;
+
+  switch (_mode) {
+  case QSPIMode::STANDARD:
+    // Keep IO2 (/WP) and IO3 (/HOLD) driven HIGH in 1-bit mode
+    pinMode(QSPI_PIN_IO1, INPUT_PULLUP);
+    break;
+  case QSPIMode::DUAL_OUT:
+  case QSPIMode::DUAL_IO:
+    // Keep IO2 (/WP) and IO3 (/HOLD) driven HIGH in 2-bit mode
+    setIO01Input();
+    break;
+  case QSPIMode::QUAD_OUT:
+  case QSPIMode::QUAD_IO:
+  case QSPIMode::QPI:
+    setIOsInput(); // Tri-state all 4 IOs during dummy cycles
+    break;
+  }
+
   for (uint8_t i = 0; i < cycles; i++) {
     clockPulse();
   }
@@ -338,7 +367,7 @@ void QSPIDriver::transfer(const uint8_t *txData, uint8_t *rxData,
                           uint16_t len) {
   // Full-duplex transfer only in standard mode
   pinMode(QSPI_PIN_IO0, OUTPUT);
-  pinMode(QSPI_PIN_IO1, INPUT);
+  pinMode(QSPI_PIN_IO1, INPUT_PULLUP);
 
   for (uint16_t i = 0; i < len; i++) {
     uint8_t txByte = txData ? txData[i] : 0xFF;
