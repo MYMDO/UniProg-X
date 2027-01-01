@@ -1,13 +1,19 @@
 #include "OPUP.h"
-#include "../led_driver.h"
 #include <cstring>
 
 // Serial is a global from Arduino framework
-// LED driver extern is in led_driver.h
+// LED feedback is injected via setHooks()
 
 OPUP::OPUP() {
+  hookActivity = nullptr;
+  hookStatus = nullptr;
   state = WAIT_SOF;
   rxIndex = 0;
+}
+
+void OPUP::setHooks(void (*activity)(bool), void (*status)(uint8_t)) {
+  hookActivity = activity;
+  hookStatus = status;
 }
 
 void OPUP::begin() {
@@ -85,9 +91,9 @@ void OPUP::update() {
 
 void OPUP::processPacket() {
   // Activity LED on during command processing
-  led.setActivity(true);
+  if (hookActivity)
+    hookActivity(true);
   // Disabled per-packet BUSY status to prevent strobing/flashing
-  // led.setStatus(STATUS_BUSY);
 
   // Find driver for this command
   OPUPDriver *driver = registry.getDriver(currentCmd);
@@ -101,20 +107,24 @@ void OPUP::processPacket() {
     if (driver->handleCommand(currentCmd, payload, payloadLen, respBuffer,
                               respLen)) {
       sendResponse(currentCmd, currentSeq, respBuffer, respLen);
-      led.setStatus(STATUS_SUCCESS);
+      if (hookStatus)
+        hookStatus(OPUP_RESULT_SUCCESS);
     } else {
       // Driver returned false -> Generic Error or specific error handled
       // inside? For now assume generic error if not handled
       sendError(currentSeq, 0x02, "Cmd Failed");
-      led.setStatus(STATUS_ERROR);
+      if (hookStatus)
+        hookStatus(OPUP_RESULT_ERROR);
     }
   } else {
     sendError(currentSeq, 0x01, "Unknown CMD");
-    led.setStatus(STATUS_ERROR);
+    if (hookStatus)
+      hookStatus(OPUP_RESULT_ERROR);
   }
 
   // Activity LED off after processing
-  led.setActivity(false);
+  if (hookActivity)
+    hookActivity(false);
 }
 
 void OPUP::sendResponse(uint8_t cmd, uint8_t seq, uint8_t *data, uint16_t len,

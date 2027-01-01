@@ -1,0 +1,185 @@
+// Host-side unit tests for OPUP protocol core and drivers (no hardware).
+#include "fakes.h"
+#include "../../src/i2c_driver.h"
+#include "../../src/isp_driver.h"
+#include "../../src/qspi_driver.h"
+#include "../../src/spi_driver.h"
+#include "../../src/protocol/OPUP.h"
+#include "../../src/protocol/drivers/OPUP_I2C.h"
+#include "../../src/protocol/drivers/OPUP_ISP.h"
+#include "../../src/protocol/drivers/OPUP_QSPI.h"
+#include "../../src/protocol/drivers/OPUP_SPI.h"
+#include "../../src/protocol/drivers/OPUP_System.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+uint32_t g_millis = 0;
+HostSerial Serial;
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (cond) {                                                                \
+      g_pass++;                                                                \
+    } else {                                                                   \
+      g_fail++;                                                                \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+    }                                                                          \
+  } while (0)
+
+// Independent reference IEEE 802.3 CRC32
+static uint32_t ref_crc32(const uint8_t *data, size_t len) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; b++) {
+      if (crc & 1u)
+        crc = (crc >> 1) ^ 0xEDB88320u;
+      else
+        crc >>= 1;
+    }
+  }
+  return crc ^ 0xFFFFFFFFu;
+}
+
+static std::vector<uint8_t> build_frame(uint8_t seq, uint8_t cmd,
+                                        const std::vector<uint8_t> &payload,
+                                        uint8_t flags = 0x00,
+                                        uint32_t crc_xor = 0) {
+  std::vector<uint8_t> f;
+  f.push_back(OPUP_SOF);
+  f.push_back(seq);
+  f.push_back(cmd);
+  f.push_back(flags);
+  f.push_back((uint8_t)(payload.size() & 0xFF));
+  f.push_back((uint8_t)((payload.size() >> 8) & 0xFF));
+  f.insert(f.end(), payload.begin(), payload.end());
+  uint32_t crc = ref_crc32(f.data(), f.size()) ^ crc_xor;
+  f.push_back((uint8_t)(crc & 0xFF));
+  f.push_back((uint8_t)((crc >> 8) & 0xFF));
+  f.push_back((uint8_t)((crc >> 16) & 0xFF));
+  f.push_back((uint8_t)((crc >> 24) & 0xFF));
+  return f;
+}
+
+struct ParsedFrame {
+  uint8_t seq = 0;
+  uint8_t cmd = 0;
+  uint8_t flags = 0;
+  std::vector<uint8_t> payload;
+  bool crc_ok = false;
+};
+
+static std::vector<ParsedFrame> parse_frames(const std::vector<uint8_t> &buf) {
+  std::vector<ParsedFrame> out;
+  size_t i = 0;
+  while (i + 10 <= buf.size()) {
+    if (buf[i] != OPUP_SOF) {
+      i++;
+      continue;
+    }
+    uint16_t len = (uint16_t)(buf[i + 4] | (buf[i + 5] << 8));
+    if (i + 6 + len + 4 > buf.size())
+      break;
+    ParsedFrame pf;
+    pf.seq = buf[i + 1];
+    pf.cmd = buf[i + 2];
+    pf.flags = buf[i + 3];
+    pf.payload.assign(buf.begin() + i + 6, buf.begin() + i + 6 + len);
+    uint32_t rx_crc = (uint32_t)buf[i + 6 + len] |
+                      ((uint32_t)buf[i + 6 + len + 1] << 8) |
+                      ((uint32_t)buf[i + 6 + len + 2] << 16) |
+                      ((uint32_t)buf[i + 6 + len + 3] << 24);
+    uint32_t calc = ref_crc32(buf.data() + i, 6 + len);
+    pf.crc_ok = (rx_crc == calc);
+    out.push_back(pf);
+    i += 6 + len + 4;
+  }
+  return out;
+}
+
+struct TestEnv {
+  I2CDriver i2c;
+  SPIDriver spi;
+  QSPIDriver qspi;
+  ISPDriver isp;
+  OPUP opup;
+  OPUP_System opup_sys;
+  OPUP_I2C opup_i2c{i2c};
+  OPUP_SPI opup_spi{spi};
+  OPUP_QSPI opup_qspi{qspi};
+  OPUP_ISP opup_isp{isp};
+
+  TestEnv() {
+    g_millis = 0;
+    Serial.rx.clear();
+    Serial.tx.clear();
+    g_log.clear();
+    opup.registerDriver(0x00, 0x0F, &opup_sys);
+    opup.registerDriver(0x10, 0x1F, &opup_i2c);
+    opup.registerDriver(0x20, 0x24, &opup_spi);
+    opup.registerDriver(0x25, 0x2F, &opup_qspi);
+    opup.registerDriver(0x30, 0x3F, &opup_isp);
+    opup.begin();
+  }
+};
+
+static void test_crc32_vector() {
+  const char *s = "123456789";
+  uint32_t c = ref_crc32((const uint8_t *)s, 9);
+  CHECK(c == 0xCBF43926u);
+
+  // Verify firmware produces matching CRC32 on a known frame (SYS_PING)
+  TestEnv env;
+  Serial.push(build_frame(0x42, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+  }
+}
+
+static void test_ping() {
+  TestEnv env;
+  Serial.push(build_frame(0x07, OpupCmd::SYS_PING, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x07);
+    CHECK(frames[0].cmd == OpupCmd::SYS_PING);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 2);
+    CHECK(frames[0].payload[0] == 0xCA && frames[0].payload[1] == 0xFE);
+  }
+}
+
+static void test_unknown_cmd() {
+  TestEnv env;
+  Serial.push(build_frame(0x11, 0x7E, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x11);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1);
+    CHECK(frames[0].payload[0] == 0x01);
+  }
+}
+
+int main() {
+  test_crc32_vector();
+  test_ping();
+  test_unknown_cmd();
+  std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
+  return g_fail ? 1 : 0;
+}

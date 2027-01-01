@@ -38,6 +38,11 @@ OPUP_QSPI opup_qspi(qspi);
 OPUP_ISP opup_isp(isp);
 OPUP_SWD opup_swd(swd);
 
+static void opupActivityHook(bool on) { led.setActivity(on); }
+static void opupStatusHook(uint8_t result) {
+  led.setStatus(result == OPUP_RESULT_SUCCESS ? STATUS_SUCCESS : STATUS_ERROR);
+}
+
 void setup() {
   // Initialize Logging (Serial)
   LOG_BEGIN(Board::SERIAL_BAUD);
@@ -79,6 +84,9 @@ void setup() {
 
   // STM32 SWD: 0x40 - 0x4F
   opup.registerDriver(0x40, 0x4F, &opup_swd);
+
+  // LED feedback hooks
+  opup.setHooks(opupActivityHook, opupStatusHook);
 
   // Start Protocol Handler
   opup.begin();

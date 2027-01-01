@@ -7,3 +7,4 @@ build_output*.txt
 __pycache__/
 *.pyc
 build_log.txt
+firmware/test/host/opup_host_test

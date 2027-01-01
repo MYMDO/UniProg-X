@@ -15,6 +15,10 @@
 #define OPUP_FLAG_ERROR 0x02
 #define OPUP_FLAG_ASYNC 0x04
 
+// Result codes passed to the status hook
+#define OPUP_RESULT_SUCCESS 0
+#define OPUP_RESULT_ERROR 1
+
 // Commands
 enum OpupCmd : uint8_t {
   SYS_PING = 0x01,
@@ -63,6 +67,9 @@ public:
   void begin();
   void update();
 
+  // Optional callbacks (LED feedback); default: none
+  void setHooks(void (*activity)(bool), void (*status)(uint8_t));
+
   // Send a response packet
   void sendResponse(uint8_t cmd, uint8_t seq, uint8_t *data, uint16_t len,
                     bool error = false);
@@ -86,6 +93,8 @@ private:
   uint8_t currentFlags;
 
   OPUPRegistry registry;
+  void (*hookActivity)(bool);
+  void (*hookStatus)(uint8_t);
 
   void processPacket();
   uint32_t calculateCRC32(const uint8_t *data, size_t len);
