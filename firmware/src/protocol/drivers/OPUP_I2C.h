@@ -32,13 +32,18 @@ public:
       if (len < 3)
         return false;
       uint8_t addr = payload[0];
-      uint16_t readLen = payload[1] | (payload[2] << 8);
+      uint16_t readLen = (uint16_t)(payload[1] | (payload[2] << 8));
 
-      // Safety check
-      if (readLen > 4096)
-        readLen = 4096;
+      // Reject reads larger than the response buffer
+      if (readLen > OPUP_MAX_PAYLOAD) {
+        respLen = 0;
+        return false;
+      }
 
-      i2c.read(addr, readLen, respData);
+      if (!i2c.read(addr, readLen, respData)) {
+        respLen = 0;
+        return false;
+      }
       respLen = readLen;
       return true;
     }
@@ -46,9 +51,8 @@ public:
       if (len < 1)
         return false;
       uint8_t addr = payload[0];
-      i2c.write(addr, &payload[1], len - 1);
       respLen = 0;
-      return true;
+      return i2c.write(addr, &payload[1], len - 1);
     }
     default:
       return false;

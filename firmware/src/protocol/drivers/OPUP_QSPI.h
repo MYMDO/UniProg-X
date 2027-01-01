@@ -50,26 +50,33 @@ public:
     // Response: [Data:N]
     // ============================================
     case OpupCmd::QSPI_READ: {
-      if (len < 7) {
+      if (len < 2) {
         respLen = 0;
         return false;
       }
 
       uint8_t flashCmd = payload[0];
       uint8_t addrLen = payload[1];
-      uint32_t addr = 0;
+      if ((addrLen != 3 && addrLen != 4) || len < (uint16_t)(2 + addrLen + 3)) {
+        respLen = 0;
+        return false;
+      }
 
+      uint32_t addr = 0;
       // Build address (little-endian in payload)
-      for (uint8_t i = 0; i < addrLen && i < 4; i++) {
+      for (uint8_t i = 0; i < addrLen; i++) {
         addr |= ((uint32_t)payload[2 + i] << (i * 8));
       }
 
       uint8_t dummyCycles = payload[2 + addrLen];
-      uint16_t readLen = payload[3 + addrLen] | (payload[4 + addrLen] << 8);
+      uint16_t readLen =
+          (uint16_t)(payload[3 + addrLen] | (payload[4 + addrLen] << 8));
 
-      // Limit read size
-      if (readLen > 4096)
-        readLen = 4096;
+      // Reject reads larger than the response buffer
+      if (readLen > OPUP_MAX_PAYLOAD) {
+        respLen = 0;
+        return false;
+      }
 
       // Execute read sequence
       qspi.csLow();
@@ -89,22 +96,26 @@ public:
     // Response: Empty on success
     // ============================================
     case OpupCmd::QSPI_WRITE: {
-      if (len < 4) {
+      if (len < 2) {
         respLen = 0;
         return false;
       }
 
       uint8_t flashCmd = payload[0];
       uint8_t addrLen = payload[1];
-      uint32_t addr = 0;
+      if ((addrLen != 3 && addrLen != 4) || len < (uint16_t)(2 + addrLen)) {
+        respLen = 0;
+        return false;
+      }
 
+      uint32_t addr = 0;
       // Build address
-      for (uint8_t i = 0; i < addrLen && i < 4; i++) {
+      for (uint8_t i = 0; i < addrLen; i++) {
         addr |= ((uint32_t)payload[2 + i] << (i * 8));
       }
 
-      uint16_t dataOffset = 2 + addrLen;
-      uint16_t dataLen = len - dataOffset;
+      uint16_t dataOffset = (uint16_t)(2 + addrLen);
+      uint16_t dataLen = (uint16_t)(len - dataOffset);
 
       // Execute write sequence
       qspi.csLow();
@@ -194,13 +205,15 @@ public:
       uint8_t flashCmd = payload[0];
       uint8_t txLen = payload[1];
 
-      if (txLen > 64)
-        txLen = 64;
+      if (txLen > 64) {
+        respLen = 0;
+        return false;
+      }
 
       qspi.csLow();
       qspi.sendCommand(flashCmd);
 
-      if (txLen > 0 && len >= 2 + txLen) {
+      if (txLen > 0 && len >= (uint16_t)(2 + txLen)) {
         // Transfer data if provided
         qspi.transfer(&payload[2], respData, txLen);
         respLen = txLen;

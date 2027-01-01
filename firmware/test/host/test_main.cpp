@@ -279,6 +279,78 @@ static void test_payload_too_large() {
   }
 }
 
+static void test_qspi_bounds() {
+  TestEnv env;
+
+  // Short payload for QSPI_READ (len=7 with addrLen=3 needs 8 bytes)
+  Serial.push(build_frame(0x60, OpupCmd::QSPI_READ, {0x03, 3, 0, 0, 0, 0, 4}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1 && frames[0].payload[0] == 0x02);
+  }
+  CHECK(g_log.calls.empty());
+
+  // Invalid addrLen=7 for QSPI_READ
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(
+      build_frame(0x61, OpupCmd::QSPI_READ, {0x03, 7, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  }
+  CHECK(g_log.calls.empty());
+
+  // QSPI_WRITE with len < 2 + addrLen (would underflow uint16_t)
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(build_frame(0x62, OpupCmd::QSPI_WRITE, {0x02, 4, 0, 0}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  }
+  CHECK(g_log.calls.empty());
+
+  // QSPI_READ requesting > OPUP_MAX_PAYLOAD
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(
+      build_frame(0x63, OpupCmd::QSPI_READ, {0x03, 3, 0, 0, 0, 0, 0x01, 0x10}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  }
+  CHECK(g_log.calls.empty());
+}
+
+static void test_send_error_long_msg() {
+  TestEnv env;
+  std::string longMsg(120, 'E');
+  env.opup.sendError(0x70, 0x05, longMsg.c_str());
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].seq == 0x70);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() == 63); // 1 error byte + max 62 msg bytes
+    CHECK(frames[0].payload[0] == 0x05);
+  }
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -288,6 +360,8 @@ int main() {
   test_bad_crc_then_good_frame();
   test_rx_timeout_resync();
   test_payload_too_large();
+  test_qspi_bounds();
+  test_send_error_long_msg();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

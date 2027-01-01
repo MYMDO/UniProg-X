@@ -228,8 +228,9 @@ void OPUP::sendError(uint8_t seq, uint8_t errorCode, const char *msg) {
   payload[0] = errorCode;
   uint16_t len = 1;
   if (msg) {
-    strncpy((char *)&payload[1], msg, 62);
-    len += strlen(msg);
+    size_t msgLen = strnlen(msg, 62);
+    memcpy(&payload[1], msg, msgLen);
+    len += (uint16_t)msgLen;
   }
   sendResponse(currentCmd, seq, payload, len, true);
 }
