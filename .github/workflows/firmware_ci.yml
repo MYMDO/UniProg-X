@@ -50,13 +50,13 @@ jobs:
       - name: Compile Firmware
         working-directory: ./firmware
         run: |
-          pio run -e pico
+          pio run -e yd_rp2040
         
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
           name: firmware-uf2
-          path: firmware/.pio/build/pico/firmware.uf2
+          path: firmware/.pio/build/yd_rp2040/firmware.uf2
           retention-days: 5
 
       - name: Update 'latest' Tag
@@ -104,5 +104,5 @@ jobs:
             - Commit: `${{ github.sha }}`
             - Date: `${{ steps.date.outputs.date }}`
           files: |
-            firmware/.pio/build/pico/firmware.uf2
+            firmware/.pio/build/yd_rp2040/firmware.uf2
           prerelease: true
