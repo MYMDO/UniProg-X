@@ -3,6 +3,7 @@
 #include "../../src/isp_driver.h"
 #include "../../src/qspi_driver.h"
 #include "../../src/spi_driver.h"
+#include "../../src/swd_driver.h"
 
 CallLog g_log;
 
@@ -69,3 +70,6 @@ bool ISPDriver::enterProgrammingMode() { return true; }
 void ISPDriver::endProgrammingMode() {}
 uint8_t ISPDriver::transfer(uint8_t b) { return b; }
 void ISPDriver::transferBlock(uint8_t *c, uint8_t *r) { memcpy(r, c, 4); }
+
+// ---- SWD ----
+void SWDDriver::begin() {}

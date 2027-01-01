@@ -16,6 +16,17 @@
 #define OPUP_FLAG_ERROR 0x02
 #define OPUP_FLAG_ASYNC 0x04
 
+// Error codes
+#define OPUP_ERR_UNKNOWN 0x00
+#define OPUP_ERR_INVALID_CMD 0x01
+#define OPUP_ERR_CRC 0x02
+#define OPUP_ERR_TIMEOUT 0x03
+#define OPUP_ERR_NACK 0x04
+#define OPUP_ERR_BUSY 0x05
+#define OPUP_ERR_INVALID_LEN 0x06
+#define OPUP_ERR_CMD_FAILED 0x07
+#define OPUP_ERR_NOT_IMPL 0x08
+
 // Result codes passed to the status hook
 #define OPUP_RESULT_SUCCESS 0
 #define OPUP_RESULT_ERROR 1

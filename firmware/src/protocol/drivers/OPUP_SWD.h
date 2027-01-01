@@ -16,20 +16,16 @@ public:
 
   bool handleCommand(uint8_t cmd, uint8_t *payload, uint16_t len,
                      uint8_t *respData, uint16_t &respLen) override {
+    (void)payload;
+    (void)len;
+    (void)respData;
+    respLen = 0;
     switch (cmd) {
-    case OpupCmd::SWD_INIT: {
-      swd.begin();
-      respLen = 0;
-      return true;
-    }
-    case OpupCmd::SWD_READ: {
-      // TODO: Implement full SWD read
+    case OpupCmd::SWD_INIT:
+    case OpupCmd::SWD_READ:
+    case OpupCmd::SWD_WRITE:
+      setError(OPUP_ERR_NOT_IMPL, "Not implemented");
       return false;
-    }
-    case OpupCmd::SWD_WRITE: {
-      // TODO: Implement full SWD write
-      return false;
-    }
     default:
       return false;
     }

@@ -167,20 +167,21 @@ void OPUP::processPacket() {
     uint8_t *payload = &rxBuffer[6];
     uint16_t respLen = 0;
 
+    driver->resetError();
     if (driver->handleCommand(currentCmd, payload, payloadLen, txBuf,
                               respLen)) {
       sendResponse(currentCmd, currentSeq, txBuf, respLen);
       if (hookStatus)
         hookStatus(OPUP_RESULT_SUCCESS);
     } else {
-      // Driver returned false -> Generic Error or specific error handled
-      // inside? For now assume generic error if not handled
-      sendError(currentSeq, 0x02, "Cmd Failed");
+      const char *msg = driver->getLastErrorMsg();
+      sendError(currentSeq, driver->getLastErrorCode(),
+                msg ? msg : "Cmd Failed");
       if (hookStatus)
         hookStatus(OPUP_RESULT_ERROR);
     }
   } else {
-    sendError(currentSeq, 0x01, "Unknown CMD");
+    sendError(currentSeq, OPUP_ERR_INVALID_CMD, "Unknown CMD");
     if (hookStatus)
       hookStatus(OPUP_RESULT_ERROR);
   }

@@ -4,11 +4,13 @@
 #include "../../src/isp_driver.h"
 #include "../../src/qspi_driver.h"
 #include "../../src/spi_driver.h"
+#include "../../src/swd_driver.h"
 #include "../../src/protocol/OPUP.h"
 #include "../../src/protocol/drivers/OPUP_I2C.h"
 #include "../../src/protocol/drivers/OPUP_ISP.h"
 #include "../../src/protocol/drivers/OPUP_QSPI.h"
 #include "../../src/protocol/drivers/OPUP_SPI.h"
+#include "../../src/protocol/drivers/OPUP_SWD.h"
 #include "../../src/protocol/drivers/OPUP_System.h"
 
 #include <cstdio>
@@ -109,12 +111,14 @@ struct TestEnv {
   SPIDriver spi;
   QSPIDriver qspi;
   ISPDriver isp;
+  SWDDriver swd;
   OPUP opup;
   OPUP_System opup_sys;
   OPUP_I2C opup_i2c{i2c};
   OPUP_SPI opup_spi{spi};
   OPUP_QSPI opup_qspi{qspi};
   OPUP_ISP opup_isp{isp};
+  OPUP_SWD opup_swd{swd};
 
   TestEnv() {
     g_millis = 0;
@@ -126,6 +130,7 @@ struct TestEnv {
     opup.registerDriver(0x20, 0x24, &opup_spi);
     opup.registerDriver(0x25, 0x2F, &opup_qspi);
     opup.registerDriver(0x30, 0x3F, &opup_isp);
+    opup.registerDriver(0x40, 0x4F, &opup_swd);
     opup.begin();
   }
 };
@@ -291,7 +296,8 @@ static void test_qspi_bounds() {
   if (frames.size() == 1) {
     CHECK(frames[0].crc_ok);
     CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
-    CHECK(frames[0].payload.size() >= 1 && frames[0].payload[0] == 0x02);
+    CHECK(frames[0].payload.size() >= 1 &&
+          frames[0].payload[0] == OPUP_ERR_CMD_FAILED);
   }
   CHECK(g_log.calls.empty());
 
@@ -444,6 +450,26 @@ static void test_sys_get_status() {
   }
 }
 
+static void test_swd_not_implemented() {
+  TestEnv env;
+  for (uint8_t cmd :
+       {OpupCmd::SWD_INIT, OpupCmd::SWD_READ, OpupCmd::SWD_WRITE}) {
+    Serial.tx.clear();
+    Serial.push(build_frame(0xA0, cmd, {}));
+    env.opup.update();
+    auto frames = parse_frames(Serial.tx);
+    CHECK(frames.size() == 1);
+    if (frames.size() == 1) {
+      CHECK(frames[0].crc_ok);
+      CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+      CHECK(frames[0].payload.size() > 1);
+      CHECK(frames[0].payload[0] == OPUP_ERR_NOT_IMPL);
+      std::string msg(frames[0].payload.begin() + 1, frames[0].payload.end());
+      CHECK(msg == "Not implemented");
+    }
+  }
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -457,6 +483,7 @@ int main() {
   test_send_error_long_msg();
   test_qspi_4byte_addr();
   test_sys_get_status();
+  test_swd_not_implemented();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }
