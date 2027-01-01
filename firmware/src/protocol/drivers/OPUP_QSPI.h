@@ -130,7 +130,8 @@ public:
 
     // ============================================
     // 0x28: QSPI_FAST_READ (Optimized page read)
-    // Request: [Addr:3][PageCount:1]
+    // Request (3B addr): [Addr:3 LE][PageCount:1]
+    // Request (4B addr): [Addr:4 LE][PageCount:1]
     // Response: [Data:256*PageCount]
     // ============================================
     case OpupCmd::QSPI_FAST_READ: {
@@ -139,50 +140,93 @@ public:
         return false;
       }
 
-      uint32_t addr = payload[0] | (payload[1] << 8) | (payload[2] << 16);
-      uint8_t pageCount = payload[3];
+      uint8_t addrLen;
+      uint32_t addr;
+      uint8_t pageCount;
+
+      if (len == 4) {
+        addrLen = 3;
+        addr = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+               ((uint32_t)payload[2] << 16);
+        pageCount = payload[3];
+      } else {
+        addrLen = 4;
+        addr = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+               ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
+        pageCount = payload[4];
+      }
+
       if (pageCount > 16)
         pageCount = 16; // Max 4KB
 
-      uint16_t totalLen = pageCount * 256;
+      uint16_t totalLen = (uint16_t)pageCount * 256;
 
-      // Use appropriate fast read command based on mode
+      // Use appropriate fast read command based on mode and address length
       uint8_t fastReadCmd;
       uint8_t dummyCycles;
 
-      switch (qspi.getMode()) {
-      case QSPIMode::STANDARD:
-        fastReadCmd = 0x0B; // Fast Read
-        dummyCycles = 8;
-        break;
-      case QSPIMode::DUAL_OUT:
-        fastReadCmd = 0x3B; // Fast Read Dual Output
-        dummyCycles = 8;
-        break;
-      case QSPIMode::DUAL_IO:
-        fastReadCmd = 0xBB; // Fast Read Dual I/O
-        dummyCycles = 4;
-        break;
-      case QSPIMode::QUAD_OUT:
-        fastReadCmd = 0x6B; // Fast Read Quad Output
-        dummyCycles = 8;
-        break;
-      case QSPIMode::QUAD_IO:
-        fastReadCmd = 0xEB; // Fast Read Quad I/O
-        dummyCycles = 6;
-        break;
-      case QSPIMode::QPI:
-        fastReadCmd = 0xEB; // Fast Read in QPI
-        dummyCycles = 6;
-        break;
-      default:
-        fastReadCmd = 0x03; // Normal read
-        dummyCycles = 0;
+      if (addrLen == 4) {
+        switch (qspi.getMode()) {
+        case QSPIMode::STANDARD:
+          fastReadCmd = 0x0C; // Fast Read 4-Byte Address
+          dummyCycles = 8;
+          break;
+        case QSPIMode::DUAL_OUT:
+          fastReadCmd = 0x3C; // Fast Read Dual Output 4-Byte Address
+          dummyCycles = 8;
+          break;
+        case QSPIMode::DUAL_IO:
+          fastReadCmd = 0xBC; // Fast Read Dual I/O 4-Byte Address
+          dummyCycles = 4;
+          break;
+        case QSPIMode::QUAD_OUT:
+          fastReadCmd = 0x6C; // Fast Read Quad Output 4-Byte Address
+          dummyCycles = 8;
+          break;
+        case QSPIMode::QUAD_IO:
+          fastReadCmd = 0xEC; // Fast Read Quad I/O 4-Byte Address
+          dummyCycles = 6;
+          break;
+        case QSPIMode::QPI:
+        default:
+          respLen = 0;
+          return false; // 4-byte opcodes are not supported in QPI mode
+        }
+      } else {
+        switch (qspi.getMode()) {
+        case QSPIMode::STANDARD:
+          fastReadCmd = 0x0B; // Fast Read
+          dummyCycles = 8;
+          break;
+        case QSPIMode::DUAL_OUT:
+          fastReadCmd = 0x3B; // Fast Read Dual Output
+          dummyCycles = 8;
+          break;
+        case QSPIMode::DUAL_IO:
+          fastReadCmd = 0xBB; // Fast Read Dual I/O
+          dummyCycles = 4;
+          break;
+        case QSPIMode::QUAD_OUT:
+          fastReadCmd = 0x6B; // Fast Read Quad Output
+          dummyCycles = 8;
+          break;
+        case QSPIMode::QUAD_IO:
+          fastReadCmd = 0xEB; // Fast Read Quad I/O
+          dummyCycles = 6;
+          break;
+        case QSPIMode::QPI:
+          fastReadCmd = 0xEB; // Fast Read in QPI
+          dummyCycles = 6;
+          break;
+        default:
+          fastReadCmd = 0x03; // Normal read
+          dummyCycles = 0;
+        }
       }
 
       qspi.csLow();
       qspi.sendCommand(fastReadCmd);
-      qspi.sendAddress(addr, 3);
+      qspi.sendAddress(addr, addrLen);
       qspi.sendDummyCycles(dummyCycles);
       qspi.readData(respData, totalLen);
       qspi.csHigh();

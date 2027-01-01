@@ -351,6 +351,74 @@ static void test_send_error_long_msg() {
   }
 }
 
+static void test_qspi_4byte_addr() {
+  TestEnv env;
+
+  // FAST_READ len=4 -> 3-byte addr, opcode 0x0B (11), dummy 8
+  Serial.push(build_frame(0x80, OpupCmd::QSPI_FAST_READ, {0x00, 0x10, 0x00, 1}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 256);
+  }
+  CHECK(g_log.has("cmd:11"));
+  CHECK(g_log.has("addr:4096:3"));
+  CHECK(g_log.has("dummy:8"));
+
+  // FAST_READ len=5 -> 4-byte addr, opcode 0x0C (12), dummy 8
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(
+      build_frame(0x81, OpupCmd::QSPI_FAST_READ, {0x34, 0x12, 0x00, 0x01, 1}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 256);
+  }
+  CHECK(g_log.has("cmd:12"));
+  CHECK(g_log.has("addr:16781876:4"));
+  CHECK(g_log.has("dummy:8"));
+
+  // FAST_READ 4-byte in QPI mode -> rejected
+  Serial.tx.clear();
+  g_log.clear();
+  env.qspi.setMode(QSPIMode::QPI);
+  Serial.push(
+      build_frame(0x82, OpupCmd::QSPI_FAST_READ, {0x00, 0x00, 0x00, 0x01, 1}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  }
+  CHECK(g_log.calls.empty());
+  env.qspi.setMode(QSPIMode::STANDARD);
+
+  // QSPI_READ with addrLen=4 -> sends 4-byte address and cmd 0x13 (19)
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(build_frame(0x83, OpupCmd::QSPI_READ,
+                          {0x13, 4, 0x00, 0x00, 0x00, 0x02, 0, 16, 0}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 16);
+  }
+  CHECK(g_log.has("cmd:19"));
+  CHECK(g_log.has("addr:33554432:4"));
+  CHECK(g_log.has("dummy:0"));
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -362,6 +430,7 @@ int main() {
   test_payload_too_large();
   test_qspi_bounds();
   test_send_error_long_msg();
+  test_qspi_4byte_addr();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -152,11 +152,11 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 
 ### 0x26: QSPI_READ
 - **Request**: `[Cmd:1][AddrLen:1][Addr:3-4][DummyCycles:1][ReadLen:2]`
-  - `Cmd`: Flash read command (e.g., 0x03, 0x0B, 0x3B, 0x6B, 0xEB)
-  - `AddrLen`: Address length (3 or 4 bytes)
+  - `Cmd`: Flash read command (e.g., 0x03, 0x0B, 0x13, 0x0C, 0x3B, 0x6B, 0xEB)
+  - `AddrLen`: Address length (3 or 4 bytes; other values are rejected)
   - `Addr`: Address (little-endian)
   - `DummyCycles`: Number of dummy clock cycles
-  - `ReadLen`: Bytes to read (uint16, LE)
+  - `ReadLen`: Bytes to read (uint16, LE, max 4096)
 - **Response**: `[Data:N]`
 - **Description**: Read data using current QSPI mode
 
@@ -170,9 +170,14 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 - **Description**: Write data using current QSPI mode
 
 ### 0x28: QSPI_FAST_READ
-- **Request**: `[Addr:3][PageCount:1]`
-  - `Addr`: 24-bit start address
+- **Request (3-byte address, len=4)**: `[Addr:3][PageCount:1]`
+  - `Addr`: 24-bit start address (little-endian)
   - `PageCount`: Number of 256-byte pages to read (max 16)
+  - Opcodes by mode: Standard `0x0B` (dummy 8), Dual Out `0x3B` (8), Dual I/O `0xBB` (4), Quad Out `0x6B` (8), Quad I/O `0xEB` (6), QPI `0xEB` (6)
+- **Request (4-byte address, len>=5)**: `[Addr:4][PageCount:1]`
+  - `Addr`: 32-bit start address (little-endian)
+  - `PageCount`: Number of 256-byte pages to read (max 16)
+  - Opcodes by mode: Standard `0x0C` (dummy 8), Dual Out `0x3C` (8), Dual I/O `0xBC` (4), Quad Out `0x6C` (8), Quad I/O `0xEC` (6); QPI returns error
 - **Response**: `[Data:256*PageCount]`
 - **Description**: Optimized page read using mode-appropriate fast read command
 
