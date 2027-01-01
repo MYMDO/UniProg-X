@@ -8,6 +8,11 @@ import { Sidebar as ControlPanel } from './components/Sidebar'
 import { Log as Console } from './components/Log'
 import { AVRFuseEditor } from './components/AVRFuseEditor'
 import { ChipDef, CHIP_DB } from './lib/chips'
+import {
+    buildQspiReadPayload,
+    buildQspiWritePayload,
+    chooseFlashAddressing,
+} from './lib/flash/addressing'
 
 function App() {
     const [connected, setConnected] = useState(false)
@@ -258,18 +263,8 @@ function App() {
                 } else if (mode === 'SPI') {
                     // QSPI_READ (0x26)
                     // Request: [Cmd:1][AddrLen:1][Addr:3-4(LE)][Dummy:1][ReadLen:2(LE)]
-
-                    const payload = new Uint8Array(8);
-                    payload[0] = 0x03; // Standard Read Command
-                    payload[1] = 3;    // 3-byte Address
-                    // Address Little Endian
-                    payload[2] = addr & 0xFF;
-                    payload[3] = (addr >> 8) & 0xFF;
-                    payload[4] = (addr >> 16) & 0xFF;
-                    payload[5] = 0;    // Dummy cycles (0 for cmd 0x03)
-                    // Length Little Endian
-                    payload[6] = len & 0xFF;
-                    payload[7] = (len >> 8) & 0xFF;
+                    const addrPlan = chooseFlashAddressing(selectedChip.size, selectedChip.jedecId);
+                    const payload = buildQspiReadPayload(addrPlan, addr, len, 0);
 
                     const resp = await opupClient.sendCommand(OpupCmd.QSPI_READ, payload);
                     newData.set(resp.payload, addr);
@@ -349,14 +344,9 @@ function App() {
                     await opupClient.sendCommand(OpupCmd.QSPI_CMD, new Uint8Array([0x06, 0]));
 
                     // 2. Write via QSPI_WRITE
-                    // Payload: [Cmd:1][AddrLen:1][Addr:3(LE)][Data...]
-                    const payload = new Uint8Array(5 + len);
-                    payload[0] = 0x02; // Page Program
-                    payload[1] = 3;    // AddrLen
-                    payload[2] = addr & 0xFF;
-                    payload[3] = (addr >> 8) & 0xFF;
-                    payload[4] = (addr >> 16) & 0xFF;
-                    payload.set(chunkData, 5);
+                    // Payload: [Cmd:1][AddrLen:1][Addr:3-4(LE)][Data...]
+                    const addrPlan = chooseFlashAddressing(selectedChip.size, selectedChip.jedecId);
+                    const payload = buildQspiWritePayload(addrPlan, addr, chunkData);
 
                     await opupClient.sendCommand(OpupCmd.QSPI_WRITE, payload);
 
@@ -417,8 +407,8 @@ function App() {
                     const pkt = await opupClient.sendCommand(OpupCmd.I2C_READ, rp);
                     chipData = pkt.payload;
                 } else if (mode === 'SPI') {
-                    const p = new Uint8Array(8);
-                    p[0] = 0x03; p[1] = 3; p[2] = addr & 0xFF; p[3] = (addr >> 8) & 0xFF; p[4] = (addr >> 16) & 0xFF; p[5] = 0; p[6] = len & 0xFF; p[7] = (len >> 8) & 0xFF;
+                    const addrPlan = chooseFlashAddressing(selectedChip.size, selectedChip.jedecId);
+                    const p = buildQspiReadPayload(addrPlan, addr, len, 0);
                     const pkt = await opupClient.sendCommand(OpupCmd.QSPI_READ, p);
                     chipData = pkt.payload;
                 }
