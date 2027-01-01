@@ -54,9 +54,11 @@ Commands are organized by functional groups:
 |-------------|----------------|--------------------------------|
 | 0x01-0x0F   | System         | System-level commands          |
 | 0x10-0x1F   | I2C            | I2C EEPROM operations          |
-| 0x20-0x2F   | SPI            | SPI Flash operations           |
+| 0x20-0x24   | SPI            | Standard SPI Flash operations  |
+| 0x25-0x2F   | QSPI           | Extended Dual/Quad SPI Flash   |
 | 0x30-0x3F   | AVR ISP        | AVR microcontroller programming|
 | 0x40-0x4F   | SWD            | STM32 SWD operations           |
+| 0x50        | Bootloader     | Bootloader entry (reserved)    |
 
 ## 5. System Commands (0x01 - 0x0F)
 
@@ -81,8 +83,18 @@ Commands are organized by functional groups:
 
 ### 0x04: SYS_RESET
 - **Request**: `[0xDE, 0xAD]` (safety confirmation bytes)
-- **Response**: ACK before device resets
+- **Response**: Reserved (not currently implemented in firmware; returns `0x07 CMD_FAILED`)
 - **Description**: Perform soft reset
+
+### 0x05: SYS_GPIO_TEST
+- **Request**: Empty payload
+- **Response**: `[CS:1][SCK:1][MOSI:1][MISO:1][IO2:1][IO3:1]` (GP17, GP18, GP19, GP16, GP21, GP22)
+- **Description**: Read SPI/QSPI GPIO logic states without changing pin modes
+
+### 0x50: BOOTLOADER
+- **Request**: Empty payload
+- **Response**: Empty ACK (currently a stub in firmware; does not trigger reboot yet)
+- **Description**: Enter RP2040 USB bootloader mode (reserved)
 
 ## 6. I2C Commands (0x10 - 0x1F)
 
@@ -107,28 +119,28 @@ Commands are organized by functional groups:
 - **Response**: Empty (success) or error
 - **Description**: Write data to I2C device
 
-## 7. SPI Commands (0x20 - 0x2F)
+## 7. SPI Commands (0x20 - 0x24)
 
-### 0x20: SPI_CONFIG
+### 0x20: SPI_SCAN
+- **Request**: Empty payload
+- **Response**: `[Count:1][Mfg:1][Dev_H:1][Dev_L:1]` (or `[0][Raw0][Raw1][Raw2][Raw3]` when no chip is found)
+  - `Count`: Number of detected chips (0 or 1)
+  - `Mfg`: Manufacturer ID (JEDEC)
+  - `Dev_H`, `Dev_L`: Memory type and capacity bytes from `0x9F`
+- **Description**: Scan for SPI Flash using JEDEC ID (0x9F)
+
+### 0x21: SPI_CONFIG
 - **Request**: `[Mode:1][Speed:4]`
   - `Mode`: SPI mode (0-3)
   - `Speed`: Clock frequency in Hz (uint32, LE)
-- **Response**: Empty (success) or error
+- **Response**: `[Status:1]` (1=success, 0=invalid length)
 - **Description**: Configure SPI bus parameters
 
-### 0x21: SPI_XFER
+### 0x22: SPI_XFER
 - **Request**: `[Data...]`
-  - `Data`: Bytes to transfer
+  - `Data`: Bytes to transfer (max 4096)
 - **Response**: `[Data...]` (same length as request)
 - **Description**: Full-duplex SPI transfer
-
-### 0x22: SPI_SCAN
-- **Request**: Empty payload
-- **Response**: `[Count:1][Mfg:1][Dev_L:1][Dev_H:1]`
-  - `Count`: Number of detected chips (0 or 1)
-  - `Mfg`: Manufacturer ID (JEDEC)
-  - `Dev`: Device ID (uint16, LE)
-- **Description**: Scan for SPI Flash using JEDEC ID (0x9F)
 
 ## 7.1 QSPI Commands (0x25 - 0x29)
 
@@ -208,16 +220,18 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 
 ## 9. SWD Commands (0x40 - 0x4F)
 
+> **Status:** Not implemented in firmware. All commands below currently return error `0x08` (`NOT_IMPLEMENTED`) with message `"Not implemented"`.
+
 ### 0x40: SWD_INIT
 - **Request**: Empty payload
-- **Response**: `[IDCODE:4]` (uint32, LE)
+- **Response**: Planned `[IDCODE:4]` (uint32, LE); currently returns `0x08 NOT_IMPLEMENTED`
 - **Description**: Initialize SWD and read target IDCODE
 
 ### 0x41: SWD_READ
 - **Request**: `[AP/DP:1][Addr:4]`
   - `AP/DP`: 0=DP, 1=AP
   - `Addr`: Register address (uint32, LE)
-- **Response**: `[Data:4]` (uint32, LE)
+- **Response**: Planned `[Data:4]` (uint32, LE); currently returns `0x08 NOT_IMPLEMENTED`
 - **Description**: Read SWD AP or DP register
 
 ### 0x42: SWD_WRITE
@@ -225,7 +239,7 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
   - `AP/DP`: 0=DP, 1=AP
   - `Addr`: Register address (uint32, LE)
   - `Data`: Data to write (uint32, LE)
-- **Response**: Empty (success) or error
+- **Response**: Planned empty (success); currently returns `0x08 NOT_IMPLEMENTED`
 - **Description**: Write SWD AP or DP register
 
 ## 10. Error Handling
@@ -245,11 +259,15 @@ When an error occurs, the device responds with:
 | 0x04 | NACK          | I2C NACK received                  |
 | 0x05 | BUSY          | Device is busy                     |
 | 0x06 | INVALID_LEN   | Invalid payload length             |
+| 0x07 | CMD_FAILED    | Command failed in driver           |
+| 0x08 | NOT_IMPLEMENTED | Command is not implemented       |
 
 ## 11. CRC32 Calculation
 
-OPUP uses CRC32 with polynomial `0x04C11DB7`:
+OPUP uses standard IEEE 802.3 CRC-32 (LSB-first / reflected):
+- Normal polynomial: `0x04C11DB7` (reflected: `0xEDB88320`)
 - Initial value: `0xFFFFFFFF`
+- Reflected input/output: yes
 - XOR out: `0xFFFFFFFF`
 - Computed over: SOF + SEQ + CMD + FLAGS + LEN + DATA
 - Byte order: Little-endian (LSB first)
@@ -276,7 +294,7 @@ A5 01 10 00 00 00 D1 5F 6A 95
 
 **Response (0 devices found):**
 ```
-A5 01 10 01 01 00 00 E6 35 A8 94
+A5 01 10 01 01 00 00 C2 6A 3D 9A
 │  │  │  │  └──┴─ LEN (0x0001)
 │  │  │  └─────── FLAGS (0x01 = Response, success)
 │  │  └────────── CMD (0x10 = I2C_SCAN)
