@@ -8,11 +8,10 @@ import {
     chooseFlashAddressing,
 } from './lib/flash/addressing';
 import { sha256Hex } from './lib/hash';
-import { NavSidebar, ViewId } from './components/NavSidebar';
-import { DeviceStatus, TopStatusBar } from './components/TopStatusBar';
-import { DashboardView } from './views/DashboardView';
+import { DeviceStatus, TopStatusBar, WorkspaceTab } from './components/TopStatusBar';
+import { ActionPanel } from './components/ActionPanel';
+import { ConsolePanel } from './components/ConsolePanel';
 import { ChipDatabaseView } from './views/ChipDatabaseView';
-import { OperationsView } from './views/OperationsView';
 import { HexEditorView } from './views/HexEditorView';
 import { BusMonitorView } from './views/BusMonitorView';
 import { DiagnosticsView } from './views/DiagnosticsView';
@@ -21,7 +20,8 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MAX_MONITOR_EVENTS = 300;
 
 export function App() {
-    const [activeView, setActiveView] = useState<ViewId>('dashboard');
+    const [activeTab, setActiveTab] = useState<WorkspaceTab>('hex');
+    const [showConsole, setShowConsole] = useState(true);
     const [connected, setConnected] = useState(false);
     const [isBusy, setIsBusy] = useState(false);
     const [progress, setProgress] = useState(0);
@@ -113,8 +113,8 @@ export function App() {
         setSelectedChip(chip);
         setMemoryData(new Uint8Array(chip.size).fill(0xff));
         setLastSha256(null);
-        handleLog(`Selected target: ${chip.name} (${chip.size} bytes)`);
-        setActiveView('operations');
+        handleLog(`Selected: ${chip.name} (${chip.size} B)`);
+        setActiveTab('hex');
     };
 
     const handleScanSPI = async () => {
@@ -248,6 +248,7 @@ export function App() {
             const digest = await sha256Hex(data);
             setLastSha256(digest);
             handleLog(`SHA-256: ${digest}`);
+            setActiveTab('hex');
         } catch (err: any) {
             handleLog(`Read Failed: ${err.message}`);
         } finally {
@@ -270,7 +271,7 @@ export function App() {
             setMemoryData(d1);
             setLastSha256(h1);
             if (h1 === h2) {
-                handleLog('Double Dump MATCH — safe backup verified.');
+                handleLog('Double Dump MATCH — backup verified.');
             } else {
                 handleLog('ERROR: Double Dump MISMATCH! Check contacts/power before writing.');
             }
@@ -422,6 +423,7 @@ export function App() {
         const digest = await sha256Hex(next);
         setLastSha256(digest);
         handleLog(`Loaded ${file.name} (${buf.length} B) · SHA-256: ${digest}`);
+        setActiveTab('hex');
     };
 
     const handleSaveFile = () => {
@@ -436,60 +438,45 @@ export function App() {
     };
 
     return (
-        <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden">
-            <NavSidebar active={activeView} onChange={setActiveView} connected={connected} />
+        <div
+            className="h-screen w-screen flex flex-col overflow-hidden"
+            style={{ background: 'var(--fx-void)', color: 'var(--fx-text)' }}
+        >
+            <TopStatusBar
+                connected={connected}
+                isBusy={isBusy}
+                activeTab={activeTab}
+                showConsole={showConsole}
+                deviceStatus={deviceStatus}
+                onSelectTab={setActiveTab}
+                onToggleConsole={() => setShowConsole((v) => !v)}
+                onConnect={handleConnect}
+                onDisconnect={handleDisconnect}
+            />
 
-            <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-                <TopStatusBar
+            <div className="flex-1 flex min-h-0 overflow-hidden">
+                <ActionPanel
                     connected={connected}
-                    selectedChip={selectedChip}
-                    deviceStatus={deviceStatus}
                     isBusy={isBusy}
-                    onConnect={handleConnect}
-                    onDisconnect={handleDisconnect}
+                    progress={progress}
+                    selectedChip={selectedChip}
+                    qspiMode={qspiMode}
+                    lastSha256={lastSha256}
+                    onOpenChipDb={() => setActiveTab('chips')}
+                    onSetQspiMode={handleSetQspiMode}
+                    onScanSPI={handleScanSPI}
+                    onScanI2C={handleScanI2C}
+                    onRead={handleRead}
+                    onDoubleDump={handleDoubleDump}
+                    onVerify={handleVerify}
+                    onWrite={handleWrite}
+                    onErase={handleErase}
+                    onLoadFile={handleLoadFile}
+                    onSaveFile={handleSaveFile}
                 />
 
-                <main className="flex-1 min-h-0 overflow-hidden bg-slate-950">
-                    {activeView === 'dashboard' && (
-                        <DashboardView
-                            connected={connected}
-                            isBusy={isBusy}
-                            selectedChip={selectedChip}
-                            deviceStatus={deviceStatus}
-                            lastSha256={lastSha256}
-                            onConnect={handleConnect}
-                            onScanSPI={handleScanSPI}
-                            onScanI2C={handleScanI2C}
-                            onRefreshStatus={refreshStatus}
-                            onNavigate={setActiveView}
-                        />
-                    )}
-                    {activeView === 'chips' && (
-                        <ChipDatabaseView selectedChip={selectedChip} onSelectChip={handleSelectChip} />
-                    )}
-                    {activeView === 'operations' && (
-                        <OperationsView
-                            connected={connected}
-                            isBusy={isBusy}
-                            progress={progress}
-                            selectedChip={selectedChip}
-                            qspiMode={qspiMode}
-                            lastSha256={lastSha256}
-                            logs={logs}
-                            onSetQspiMode={handleSetQspiMode}
-                            onScanSPI={handleScanSPI}
-                            onScanI2C={handleScanI2C}
-                            onRead={handleRead}
-                            onDoubleDump={handleDoubleDump}
-                            onWrite={handleWrite}
-                            onVerify={handleVerify}
-                            onErase={handleErase}
-                            onLoadFile={handleLoadFile}
-                            onSaveFile={handleSaveFile}
-                            onClearLogs={() => setLogs([])}
-                        />
-                    )}
-                    {activeView === 'hex' && (
+                <main className="flex-1 min-w-0 min-h-0 overflow-hidden" style={{ background: 'var(--fx-void)' }}>
+                    {activeTab === 'hex' && (
                         <HexEditorView
                             selectedChip={selectedChip}
                             data={memoryData}
@@ -497,7 +484,10 @@ export function App() {
                             onSha256Computed={setLastSha256}
                         />
                     )}
-                    {activeView === 'monitor' && (
+                    {activeTab === 'chips' && (
+                        <ChipDatabaseView selectedChip={selectedChip} onSelectChip={handleSelectChip} />
+                    )}
+                    {activeTab === 'monitor' && (
                         <BusMonitorView
                             recording={monitorRecording}
                             events={busEvents}
@@ -505,7 +495,7 @@ export function App() {
                             onClear={() => setBusEvents([])}
                         />
                     )}
-                    {activeView === 'diagnostics' && (
+                    {activeTab === 'diagnostics' && (
                         <DiagnosticsView
                             connected={connected}
                             opupClient={opupClient}
@@ -513,6 +503,10 @@ export function App() {
                         />
                     )}
                 </main>
+
+                {showConsole && (
+                    <ConsolePanel logs={logs} onClear={() => setLogs([])} />
+                )}
             </div>
         </div>
     );

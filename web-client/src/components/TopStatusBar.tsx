@@ -1,5 +1,15 @@
-import { AlertTriangle, Plug, Unplug } from 'lucide-react';
-import { ChipDef, formatBytes, is3v3Safe } from '../lib/chips';
+import {
+    Activity,
+    Database,
+    FileCode2,
+    PanelRight,
+    Plug,
+    Terminal,
+    Unplug,
+} from 'lucide-react';
+import { CHIP_DB } from '../lib/chips';
+
+export type WorkspaceTab = 'hex' | 'chips' | 'monitor' | 'diagnostics';
 
 export interface DeviceStatus {
     statusCode: number;
@@ -9,9 +19,12 @@ export interface DeviceStatus {
 
 interface TopStatusBarProps {
     connected: boolean;
-    selectedChip: ChipDef;
-    deviceStatus: DeviceStatus | null;
     isBusy: boolean;
+    activeTab: WorkspaceTab;
+    showConsole: boolean;
+    deviceStatus: DeviceStatus | null;
+    onSelectTab: (tab: WorkspaceTab) => void;
+    onToggleConsole: () => void;
     onConnect: () => void;
     onDisconnect: () => void;
 }
@@ -20,74 +33,100 @@ function formatUptime(ms: number): string {
     const s = Math.floor(ms / 1000);
     const m = Math.floor(s / 60);
     const h = Math.floor(m / 60);
-    if (h > 0) return `${h}h ${m % 60}m`;
-    if (m > 0) return `${m}m ${s % 60}s`;
+    if (h > 0) return `${h}h${m % 60}m`;
+    if (m > 0) return `${m}m${s % 60}s`;
     return `${s}s`;
 }
 
+const TABS: { id: WorkspaceTab; label: string; icon: typeof FileCode2 }[] = [
+    { id: 'hex', label: 'Hex', icon: FileCode2 },
+    { id: 'chips', label: `Chip DB (${CHIP_DB.length})`, icon: Database },
+    { id: 'monitor', label: 'Bus Monitor', icon: Activity },
+    { id: 'diagnostics', label: 'Diagnostics', icon: Terminal },
+];
+
 export function TopStatusBar({
     connected,
-    selectedChip,
-    deviceStatus,
     isBusy,
+    activeTab,
+    showConsole,
+    deviceStatus,
+    onSelectTab,
+    onToggleConsole,
     onConnect,
     onDisconnect,
 }: TopStatusBarProps) {
-    const safe3v3 = is3v3Safe(selectedChip);
-
     return (
-        <header className="h-12 shrink-0 bg-slate-950 border-b border-slate-800 px-4 flex items-center gap-4 text-xs font-mono">
-            <div className="flex items-center gap-2">
+        <header
+            className="h-10 shrink-0 px-3 flex items-center gap-3 font-mono text-[11px] border-b"
+            style={{ background: 'var(--fx-deep)', borderColor: 'var(--fx-border)' }}
+        >
+            {/* Brand + Link */}
+            <div className="flex items-center gap-2 shrink-0">
+                <span className="font-bold tracking-wider text-[#00ff88]">UNIPROG-X</span>
                 <span
-                    className={`w-2 h-2 rounded-full ${
-                        connected ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' : 'bg-rose-500'
+                    className={`w-1.5 h-1.5 rounded-full ${
+                        connected ? 'bg-[#00ff88] shadow-[0_0_6px_#00ff88]' : 'bg-[#ff3355]'
                     }`}
                 />
-                <span className={connected ? 'text-emerald-300 font-semibold' : 'text-slate-400'}>
+                <span className={connected ? 'text-[#00ff88]' : 'text-[#7a9ab8]'}>
                     {connected ? 'ONLINE' : 'OFFLINE'}
                 </span>
             </div>
 
-            <div className="h-4 w-px bg-slate-800 hidden sm:block" />
-
-            <div className="hidden sm:flex items-center gap-2 text-slate-300">
-                <span className="text-slate-500">TARGET:</span>
-                <span className="font-semibold text-slate-100">{selectedChip.name}</span>
-                <span className="text-slate-500">({formatBytes(selectedChip.size)})</span>
-                {safe3v3 ? (
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px]">
-                        3.3V
-                    </span>
-                ) : (
-                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] inline-flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3" />
-                        {selectedChip.voltageMv ? `${(selectedChip.voltageMv / 1000).toFixed(1)}V` : 'CHECK V'}
-                    </span>
-                )}
-            </div>
-
             {connected && deviceStatus && (
-                <>
-                    <div className="h-4 w-px bg-slate-800 hidden lg:block" />
-                    <div className="hidden lg:flex items-center gap-3 text-slate-400">
-                        <span>UP {formatUptime(deviceStatus.uptimeMs)}</span>
-                        {deviceStatus.freeRam !== undefined && (
-                            <span>RAM {(deviceStatus.freeRam / 1024).toFixed(0)} KiB</span>
-                        )}
-                    </div>
-                </>
+                <div className="hidden xl:flex items-center gap-2 text-[#7a9ab8] border-l pl-3" style={{ borderColor: 'var(--fx-border)' }}>
+                    <span>UP {formatUptime(deviceStatus.uptimeMs)}</span>
+                    {deviceStatus.freeRam !== undefined && (
+                        <span>RAM {(deviceStatus.freeRam / 1024).toFixed(0)}K</span>
+                    )}
+                </div>
             )}
 
-            <div className="ml-auto flex items-center gap-2">
+            {/* Center Workspace Tabs */}
+            <nav className="flex items-center gap-1 ml-2">
+                {TABS.map(({ id, label, icon: Icon }) => {
+                    const active = activeTab === id;
+                    return (
+                        <button
+                            key={id}
+                            onClick={() => onSelectTab(id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] transition-colors border ${
+                                active
+                                    ? 'bg-[#00ff8814] text-[#00ff88] border-[#00ff8855]'
+                                    : 'bg-transparent text-[#7a9ab8] border-transparent hover:text-[#e8f4ff] hover:bg-[#101e30]'
+                            }`}
+                        >
+                            <Icon className="w-3.5 h-3.5" />
+                            <span>{label}</span>
+                        </button>
+                    );
+                })}
+            </nav>
+
+            {/* Right Controls */}
+            <div className="ml-auto flex items-center gap-2 shrink-0">
                 {isBusy && (
-                    <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px]">
+                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#00d4ff18] text-[#00d4ff] border border-[#00d4ff44]">
                         BUSY
                     </span>
                 )}
+                <button
+                    onClick={onToggleConsole}
+                    title="Toggle console panel"
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] transition-colors ${
+                        showConsole
+                            ? 'bg-[#00d4ff14] text-[#00d4ff] border-[#00d4ff44]'
+                            : 'text-[#7a9ab8] border-transparent hover:text-[#e8f4ff] hover:bg-[#101e30]'
+                    }`}
+                >
+                    <PanelRight className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Console</span>
+                </button>
                 {connected ? (
                     <button
                         onClick={onDisconnect}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] bg-[#ff33551a] text-[#ff5572] border border-[#ff335544] hover:bg-[#ff33552a]"
                     >
                         <Unplug className="w-3.5 h-3.5" />
                         Disconnect
@@ -95,7 +134,7 @@ export function TopStatusBar({
                 ) : (
                     <button
                         onClick={onConnect}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[#00ff88] text-[#020408] hover:bg-[#22ff9a]"
                     >
                         <Plug className="w-3.5 h-3.5" />
                         Connect
