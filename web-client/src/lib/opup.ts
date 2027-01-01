@@ -22,8 +22,9 @@ export enum OpupCmd {
     QSPI_SET_MODE = 0x25,   // Set QSPI mode (0-5)
     QSPI_READ = 0x26,       // Read with current mode
     QSPI_WRITE = 0x27,      // Write with current mode
-    QSPI_FAST_READ = 0x28,  // Fast page read
-    QSPI_CMD = 0x29,        // Raw command execution
+    QSPI_FAST_READ = 0x28,   // Fast page read
+    QSPI_CMD = 0x29,         // Raw command execution
+    QSPI_STREAM_READ = 0x2A, // Streaming DMA read (multi-frame)
 
     ISP_ENTER = 0x30,
     ISP_XFER = 0x31,
@@ -183,6 +184,74 @@ export class OPUPClient {
         });
     }
 
+    /**
+     * Send a streaming command (e.g. QSPI_STREAM_READ 0x2A) and receive
+     * multiple OPUP response frames with the same SEQ until expectedBytes
+     * are collected. Timeout resets on each received chunk.
+     */
+    async sendStreamCommand(
+        cmd: OpupCmd,
+        payload: Uint8Array,
+        expectedBytes: number,
+        onChunk: (chunk: Uint8Array, receivedTotal: number) => void
+    ): Promise<void> {
+        const seq = this.seqCounter++;
+        if (this.seqCounter > 255) this.seqCounter = 1;
+
+        return new Promise((resolve, reject) => {
+            let received = 0;
+            let timeout: ReturnType<typeof setTimeout>;
+
+            const armTimeout = () => {
+                clearTimeout(timeout);
+                timeout = setTimeout(() => {
+                    this.pendingRequests.delete(seq);
+                    reject(new Error(`OPUP Stream Timeout for CMD 0x${cmd.toString(16)} SEQ ${seq} (${received}/${expectedBytes})`));
+                }, 4000);
+            };
+
+            const handler = (pkt: OpupPacket) => {
+                if (pkt.flags & 0x02) {
+                    clearTimeout(timeout);
+                    this.pendingRequests.delete(seq);
+                    reject(new Error(`OPUP Stream Error code=0x${(pkt.payload[0] ?? 0).toString(16)}`));
+                    return;
+                }
+                received += pkt.payload.length;
+                onChunk(pkt.payload, received);
+                if (received >= expectedBytes) {
+                    clearTimeout(timeout);
+                    this.pendingRequests.delete(seq);
+                    resolve();
+                } else {
+                    // Re-arm handler for next frame (processBuffer deletes after calling)
+                    this.pendingRequests.set(seq, handler);
+                    armTimeout();
+                }
+            };
+
+            this.pendingRequests.set(seq, handler);
+            armTimeout();
+
+            const packet = new Uint8Array(6 + payload.length + 4);
+            packet[0] = OPUP_SOF;
+            packet[1] = seq;
+            packet[2] = cmd;
+            packet[3] = 0;
+            packet[4] = payload.length & 0xff;
+            packet[5] = (payload.length >> 8) & 0xff;
+            packet.set(payload, 6);
+
+            const crc = calculateCRC32(packet.subarray(0, 6 + payload.length));
+            packet[6 + payload.length] = crc & 0xff;
+            packet[6 + payload.length + 1] = (crc >> 8) & 0xff;
+            packet[6 + payload.length + 2] = (crc >> 16) & 0xff;
+            packet[6 + payload.length + 3] = (crc >> 24) & 0xff;
+
+            this.transport.write(packet);
+        });
+    }
+
     // Preallocated buffer for incoming data (avoids number[]/splice overhead)
     private rxBuffer = new Uint8Array(16384);
     private rxLen = 0;
@@ -301,11 +370,11 @@ export class OPUPClient {
                 });
             }
 
-            // Handle Response
+            // Handle Response (delete before invoking so streaming handlers can re-register)
             const resolver = this.pendingRequests.get(seq);
             if (resolver) {
-                resolver({ seq, cmd, flags, payload });
                 this.pendingRequests.delete(seq);
+                resolver({ seq, cmd, flags, payload });
             }
         }
     }

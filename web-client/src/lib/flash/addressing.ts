@@ -69,6 +69,27 @@ export function buildQspiReadPayload(
   return payload;
 }
 
+/** Build OPUP QSPI_STREAM_READ (0x2A) payload: [Cmd:1][AddrLen:1][Addr:3-4 LE][Dummy:1][TotalLen:4 LE]. */
+export function buildQspiStreamReadPayload(
+  plan: FlashAddressing,
+  addr: number,
+  totalLen: number,
+  dummyCycles = 0
+): Uint8Array {
+  const payload = new Uint8Array(2 + plan.addrLen + 5);
+  payload[0] = plan.readCmd;
+  payload[1] = plan.addrLen;
+  for (let i = 0; i < plan.addrLen; i++) {
+    payload[2 + i] = (addr >>> (i * 8)) & 0xff;
+  }
+  payload[2 + plan.addrLen] = dummyCycles;
+  payload[3 + plan.addrLen] = totalLen & 0xff;
+  payload[4 + plan.addrLen] = (totalLen >>> 8) & 0xff;
+  payload[5 + plan.addrLen] = (totalLen >>> 16) & 0xff;
+  payload[6 + plan.addrLen] = (totalLen >>> 24) & 0xff;
+  return payload;
+}
+
 /** Build OPUP QSPI_WRITE payload: [Cmd:1][AddrLen:1][Addr:3-4 LE][Data:N]. */
 export function buildQspiWritePayload(
   plan: FlashAddressing,

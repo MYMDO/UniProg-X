@@ -48,6 +48,26 @@ void QSPIDriver::readStandardHw(uint8_t c, uint32_t a, uint8_t l, uint8_t d,
   for (uint32_t i = 0; i < n; i++)
     data[i] = (uint8_t)i;
 }
+void QSPIDriver::streamReadHw(uint8_t c, uint32_t a, uint8_t l, uint8_t d,
+                              uint32_t totalLen, StreamChunkCallback onChunk,
+                              void *ctx) {
+  _bus.acquire(BusMode::SPI0_HW);
+  g_log.add("cmd:" + std::to_string(c));
+  g_log.add("addr:" + std::to_string(a) + ":" + std::to_string(l));
+  g_log.add("dummy:" + std::to_string(d));
+  g_log.add("stream:" + std::to_string(totalLen));
+  uint8_t buf[4096];
+  uint32_t rem = totalLen;
+  uint32_t off = 0;
+  while (rem > 0) {
+    uint16_t n = (uint16_t)(rem > 4096 ? 4096 : rem);
+    for (uint16_t i = 0; i < n; i++)
+      buf[i] = (uint8_t)((off + i) & 0xFF);
+    onChunk(buf, n, ctx);
+    off += n;
+    rem -= n;
+  }
+}
 void QSPIDriver::readData(uint8_t *d, uint32_t n) {
   g_log.add("read:" + std::to_string(n));
   for (uint32_t i = 0; i < n; i++)

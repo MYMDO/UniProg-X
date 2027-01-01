@@ -75,4 +75,38 @@ describe('OPUPClient fast rx buffer', () => {
     expect(resp.payload[255]).toBe(255);
     expect(resp.payload[4095]).toBe(255);
   });
+
+  it('receives multi-frame QSPI_STREAM_READ totaling 10000 bytes', async () => {
+    const transport = new MockTransport();
+    const client = new OPUPClient(transport);
+    await client.connect();
+
+    const chunks: number[] = [];
+    const total = new Uint8Array(10000);
+    const promise = client.sendStreamCommand(
+      OpupCmd.QSPI_STREAM_READ,
+      new Uint8Array([0x03, 3, 0, 0, 0, 0, 0x10, 0x27, 0, 0]),
+      10000,
+      (chunk, receivedTotal) => {
+        chunks.push(chunk.length);
+        total.set(chunk, receivedTotal - chunk.length);
+      }
+    );
+    const seq = transport.lastWrite![1];
+
+    const sizes = [4096, 4096, 1808];
+    let offset = 0;
+    for (const sz of sizes) {
+      const p = new Uint8Array(sz);
+      for (let i = 0; i < sz; i++) p[i] = (offset + i) & 0xff;
+      offset += sz;
+      transport.emit(buildRespFrame(seq, OpupCmd.QSPI_STREAM_READ, p));
+    }
+
+    await promise;
+    expect(chunks).toEqual([4096, 4096, 1808]);
+    expect(total[0]).toBe(0);
+    expect(total[4096]).toBe(0);
+    expect(total[9999]).toBe(9999 & 0xff);
+  });
 });

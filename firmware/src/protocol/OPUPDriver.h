@@ -33,9 +33,22 @@ public:
   virtual bool handleCommand(uint8_t cmd, uint8_t *payload, uint16_t len,
                              uint8_t *respData, uint16_t &respLen) = 0;
 
+  using StreamSender = void (*)(uint8_t cmd, uint8_t seq, const uint8_t *data,
+                                uint16_t len, void *ctx);
+
+  void setStreamContext(StreamSender sender, void *ctx, uint8_t seq) {
+    _streamSender = sender;
+    _streamCtx = ctx;
+    _currentSeq = seq;
+    _responseSent = false;
+  }
+
+  bool responseSent() const { return _responseSent; }
+
   void resetError() {
     _lastErrorCode = 0x07; // OPUP_ERR_CMD_FAILED
     _lastErrorMsg = nullptr;
+    _responseSent = false;
   }
 
   void setError(uint8_t code, const char *msg = nullptr) {
@@ -47,6 +60,17 @@ public:
   const char *getLastErrorMsg() const { return _lastErrorMsg; }
 
 protected:
+  void sendStreamChunk(uint8_t cmd, const uint8_t *data, uint16_t len) {
+    if (_streamSender) {
+      _streamSender(cmd, _currentSeq, data, len, _streamCtx);
+      _responseSent = true;
+    }
+  }
+
   uint8_t _lastErrorCode = 0x07;
   const char *_lastErrorMsg = nullptr;
+  StreamSender _streamSender = nullptr;
+  void *_streamCtx = nullptr;
+  uint8_t _currentSeq = 0;
+  bool _responseSent = false;
 };

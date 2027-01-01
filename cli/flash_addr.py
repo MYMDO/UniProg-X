@@ -271,6 +271,21 @@ def build_read_payload(plan: AddressingPlan, addr: int, length: int) -> bytes:
     )
 
 
+def build_stream_read_payload(plan: AddressingPlan, addr: int, total_len: int) -> bytes:
+    """Return OPUP QSPI_STREAM_READ (0x2A) payload for DMA double-buffered read."""
+    return (
+        bytes([plan.opcodes["read"], plan.addr_len])
+        + encode_addr_le(addr, plan.addr_len)
+        + bytes([
+            0,
+            total_len & 0xFF,
+            (total_len >> 8) & 0xFF,
+            (total_len >> 16) & 0xFF,
+            (total_len >> 24) & 0xFF,
+        ])
+    )
+
+
 def build_pp_payload(plan: AddressingPlan, addr: int, data: bytes) -> bytes:
     """Return OPUP QSPI_WRITE payload for Page Program."""
     return (

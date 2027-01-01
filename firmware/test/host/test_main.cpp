@@ -539,6 +539,49 @@ static void test_flash_bus_wp_hold() {
   check_wp_hold_high();
 }
 
+static void test_qspi_stream_read() {
+  TestEnv env;
+
+  // 10000 bytes -> 3 frames: 4096, 4096, 1808
+  Serial.push(build_frame(
+      0xB0, OpupCmd::QSPI_STREAM_READ,
+      {0x03, 3, 0x00, 0x10, 0x00, 0, 0x10, 0x27, 0x00, 0x00}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 3);
+  if (frames.size() == 3) {
+    CHECK(frames[0].crc_ok && frames[0].seq == 0xB0 &&
+          frames[0].cmd == OpupCmd::QSPI_STREAM_READ &&
+          frames[0].flags == OPUP_FLAG_RESP && frames[0].payload.size() == 4096);
+    CHECK(frames[1].crc_ok && frames[1].seq == 0xB0 &&
+          frames[1].payload.size() == 4096);
+    CHECK(frames[2].crc_ok && frames[2].seq == 0xB0 &&
+          frames[2].payload.size() == 1808);
+  }
+  CHECK(g_log.has("stream:10000"));
+  CHECK(g_pinMode[Board::PIN_QSPI_IO2] == OUTPUT &&
+        g_pinVal[Board::PIN_QSPI_IO2] == HIGH);
+  CHECK(g_pinMode[Board::PIN_QSPI_IO3] == OUTPUT &&
+        g_pinVal[Board::PIN_QSPI_IO3] == HIGH);
+
+  // Invalid totalLen == 0 -> error 0x07
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(build_frame(
+      0xB1, OpupCmd::QSPI_STREAM_READ,
+      {0x03, 3, 0, 0, 0, 0, 0, 0, 0, 0}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1 &&
+          frames[0].payload[0] == OPUP_ERR_CMD_FAILED);
+  }
+  CHECK(g_log.calls.empty());
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -554,6 +597,7 @@ int main() {
   test_sys_get_status();
   test_swd_not_implemented();
   test_flash_bus_wp_hold();
+  test_qspi_stream_read();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

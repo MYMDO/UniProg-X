@@ -19,6 +19,7 @@ from flash_addr import (
     align_addr,
     build_erase_cmd,
     build_pp_payload,
+    build_stream_read_payload,
     capacity_from_jedec,
     choose_addressing,
     parse_sfdp,
@@ -51,6 +52,7 @@ class OpupCmd:
     QSPI_WRITE = 0x27
     QSPI_FAST_READ = 0x28
     QSPI_CMD = 0x29
+    QSPI_STREAM_READ = 0x2A
     
     ISP_ENTER = 0x30
     ISP_XFER = 0x31
@@ -578,34 +580,70 @@ class OPUPClient:
         print(f"Mode:     {plan.mode} (addr_len={plan.addr_len}, b7_wrap={plan.use_b7_wrap})")
         return info
 
+    def qspi_stream_read(self, plan: AddressingPlan, addr: int, total_len: int, on_chunk) -> int:
+        """Issue one QSPI_STREAM_READ (0x2A) request and receive streamed OPUP frames."""
+        if not self.serial:
+            raise RuntimeError("Serial port not connected")
+
+        self.seq = (self.seq + 1) & 0xFF
+        req_seq = self.seq
+        payload = build_stream_read_payload(plan, addr, total_len)
+        header = bytes([
+            OPUP_SOF,
+            req_seq,
+            OpupCmd.QSPI_STREAM_READ,
+            0,
+            len(payload) & 0xFF,
+            (len(payload) >> 8) & 0xFF,
+        ])
+        packet = header + payload
+        packet += struct.pack('<I', calculate_crc32(packet))
+        self.serial.write(packet)
+
+        received = 0
+        while received < total_len:
+            rx_header = self.serial.read(6)
+            if len(rx_header) < 6:
+                raise RuntimeError(f"Stream timeout waiting for header at +{received}/{total_len}")
+            if rx_header[0] != OPUP_SOF:
+                raise RuntimeError(f"Stream invalid SOF: 0x{rx_header[0]:02x}")
+            rx_seq = rx_header[1]
+            rx_flags = rx_header[3]
+            rx_len = rx_header[4] | (rx_header[5] << 8)
+            rx_payload = self.serial.read(rx_len) if rx_len > 0 else b''
+            if len(rx_payload) != rx_len:
+                raise RuntimeError(f"Stream short payload: got {len(rx_payload)}, expected {rx_len}")
+            rx_crc_bytes = self.serial.read(4)
+            if len(rx_crc_bytes) < 4:
+                raise RuntimeError("Stream short CRC")
+            rx_crc = struct.unpack('<I', rx_crc_bytes)[0]
+            calc_crc = calculate_crc32(rx_header + rx_payload)
+            if rx_crc != calc_crc:
+                raise RuntimeError(f"Stream CRC mismatch: RX=0x{rx_crc:08x} CALC=0x{calc_crc:08x}")
+            if rx_flags & OPUP_FLAG_ERROR:
+                raise RuntimeError(f"Stream error response: {rx_payload.hex(' ')}")
+            if rx_seq != req_seq:
+                raise RuntimeError(f"Stream SEQ mismatch: RX={rx_seq} EXP={req_seq}")
+            on_chunk(rx_payload)
+            received += len(rx_payload)
+        return received
+
     def flash_dump(self, addr: int, length: int, out_path: str) -> str:
-        """Read-only: dump flash range to file in 4096-byte chunks and print sha256."""
+        """Read-only: dump flash range via DMA streaming read (0x2A) and print sha256."""
         info = self.detect_addressing()
         self._check_bounds(addr, length, info)
         plan: AddressingPlan = info["plan"]
 
         h = hashlib.sha256()
-        remaining = length
-        cur = addr
-        chunk_max = 4096
         self.qspi_set_mode(0)
         self._enter_b7_if_needed(plan)
         try:
             with open(out_path, "wb") as f:
-                while remaining > 0:
-                    n = min(remaining, chunk_max)
-                    data = self.qspi_read(
-                        plan.opcodes["read"], cur, plan.addr_len, 0, n,
-                        quiet=not self.verbose
-                    )
-                    if len(data) != n:
-                        raise RuntimeError(
-                            f"Short read at 0x{cur:X}: expected {n}, got {len(data)}"
-                        )
-                    f.write(data)
-                    h.update(data)
-                    cur += n
-                    remaining -= n
+                def handle_chunk(chunk: bytes):
+                    f.write(chunk)
+                    h.update(chunk)
+
+                self.qspi_stream_read(plan, addr, length, handle_chunk)
         finally:
             self._exit_b7_if_needed(plan)
 
