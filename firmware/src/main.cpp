@@ -1,6 +1,7 @@
 #include "Board.h"
 #include "Logger.h"
 
+#include "flash_bus.h"
 #include "i2c_driver.h"
 #include "isp_driver.h"
 #include "led_driver.h"
@@ -19,10 +20,13 @@
 // Define Trace Tag
 #define TAG "MAIN"
 
+// Shared flash bus pin owner (GP16..GP22)
+FlashBus flashBus;
+
 // Global Hardware Drivers
 I2CDriver i2c;
-SPIDriver spi;
-QSPIDriver qspi;
+SPIDriver spi(flashBus);
+QSPIDriver qspi(flashBus);
 ISPDriver isp;
 SWDDriver swd;
 LEDDriver led;
@@ -58,6 +62,7 @@ void setup() {
   LOG_INFO(TAG, "LED Driver Initialized");
 
   // Initialize Communication Drivers
+  flashBus.begin();
   i2c.begin();
   spi.begin();
   qspi.begin();

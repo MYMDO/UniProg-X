@@ -1,7 +1,7 @@
 CXX := g++
 SANITIZE ?=
 CXXFLAGS := -std=gnu++17 -Wall -Wextra -g -O1 $(SANITIZE) -Istubs
-SRCS := ../../src/protocol/OPUP.cpp fakes.cpp test_main.cpp
+SRCS := ../../src/protocol/OPUP.cpp ../../src/flash_bus.cpp fakes.cpp test_main.cpp
 BIN := opup_host_test
 
 .PHONY: test clean

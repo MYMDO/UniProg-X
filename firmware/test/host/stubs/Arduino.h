@@ -18,14 +18,23 @@
 #define SPI_MODE2 2
 #define SPI_MODE3 3
 
-// Controllable clock
+// Controllable clock and pin state tracker
 extern uint32_t g_millis;
+extern uint8_t g_pinMode[32];
+extern uint8_t g_pinVal[32];
+extern bool g_spiActive;
 inline uint32_t millis() { return g_millis; }
 inline void delay(uint32_t) {}
 inline void delayMicroseconds(uint32_t) {}
-inline void pinMode(uint8_t, uint8_t) {}
-inline void digitalWrite(uint8_t, uint8_t) {}
-inline int digitalRead(uint8_t) { return 1; }
+inline void pinMode(uint8_t p, uint8_t m) {
+  if (p < 32)
+    g_pinMode[p] = m;
+}
+inline void digitalWrite(uint8_t p, uint8_t v) {
+  if (p < 32)
+    g_pinVal[p] = v ? HIGH : LOW;
+}
+inline int digitalRead(uint8_t p) { return (p < 32) ? g_pinVal[p] : 1; }
 
 // Serial stub: rx queue (host -> device), tx log (device -> host)
 struct HostSerial {

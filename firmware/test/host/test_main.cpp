@@ -1,5 +1,7 @@
 // Host-side unit tests for OPUP protocol core and drivers (no hardware).
 #include "fakes.h"
+#include "../../src/Board.h"
+#include "../../src/flash_bus.h"
 #include "../../src/i2c_driver.h"
 #include "../../src/isp_driver.h"
 #include "../../src/qspi_driver.h"
@@ -19,6 +21,10 @@
 #include <vector>
 
 uint32_t g_millis = 0;
+uint8_t g_pinMode[32] = {};
+uint8_t g_pinVal[32] = {};
+bool g_spiActive = false;
+HostSPIClass SPI;
 HostSerial Serial;
 HostRP2040 rp2040;
 
@@ -107,9 +113,10 @@ static std::vector<ParsedFrame> parse_frames(const std::vector<uint8_t> &buf) {
 }
 
 struct TestEnv {
+  FlashBus bus;
   I2CDriver i2c;
-  SPIDriver spi;
-  QSPIDriver qspi;
+  SPIDriver spi{bus};
+  QSPIDriver qspi{bus};
   ISPDriver isp;
   SWDDriver swd;
   OPUP opup;
@@ -122,9 +129,13 @@ struct TestEnv {
 
   TestEnv() {
     g_millis = 0;
+    memset(g_pinMode, 0, sizeof(g_pinMode));
+    memset(g_pinVal, 0, sizeof(g_pinVal));
+    g_spiActive = false;
     Serial.rx.clear();
     Serial.tx.clear();
     g_log.clear();
+    bus.begin();
     opup.registerDriver(0x00, 0x0F, &opup_sys);
     opup.registerDriver(0x10, 0x1F, &opup_i2c);
     opup.registerDriver(0x20, 0x24, &opup_spi);
@@ -470,6 +481,58 @@ static void test_swd_not_implemented() {
   }
 }
 
+static void test_flash_bus_wp_hold() {
+  TestEnv env;
+
+  auto check_wp_hold_high = [&]() {
+    CHECK(g_pinMode[Board::PIN_QSPI_IO2] == OUTPUT);
+    CHECK(g_pinVal[Board::PIN_QSPI_IO2] == HIGH);
+    CHECK(g_pinMode[Board::PIN_QSPI_IO3] == OUTPUT);
+    CHECK(g_pinVal[Board::PIN_QSPI_IO3] == HIGH);
+  };
+
+  // Initial safe state
+  check_wp_hold_high();
+  CHECK(!g_spiActive);
+
+  // SPI0_HW mode
+  env.bus.acquire(BusMode::SPI0_HW);
+  CHECK(g_spiActive);
+  check_wp_hold_high();
+
+  // Transition SPI0_HW -> GPIO_1BIT (must disable SPI0 and keep WP/HOLD HIGH)
+  env.bus.acquire(BusMode::GPIO_1BIT);
+  CHECK(!g_spiActive);
+  check_wp_hold_high();
+  CHECK(g_pinMode[Board::PIN_QSPI_IO1] == INPUT_PULLUP);
+
+  // Dummy cycles in STANDARD (1-bit) keep WP/HOLD HIGH
+  env.qspi.setMode(QSPIMode::STANDARD);
+  env.qspi.sendDummyCycles(8);
+  check_wp_hold_high();
+
+  // Dummy cycles in DUAL_OUT / DUAL_IO keep WP/HOLD HIGH
+  env.qspi.setMode(QSPIMode::DUAL_OUT);
+  env.qspi.sendDummyCycles(8);
+  check_wp_hold_high();
+  env.qspi.setMode(QSPIMode::DUAL_IO);
+  env.qspi.sendDummyCycles(4);
+  check_wp_hold_high();
+
+  // Switch GPIO_4BIT (dummy cycles tri-state all 4 IOs) -> back to GPIO_1BIT
+  env.qspi.setMode(QSPIMode::QUAD_OUT);
+  env.qspi.sendDummyCycles(8);
+  CHECK(g_pinMode[Board::PIN_QSPI_IO2] == INPUT);
+  CHECK(g_pinMode[Board::PIN_QSPI_IO3] == INPUT);
+  env.qspi.setMode(QSPIMode::STANDARD);
+  check_wp_hold_high();
+
+  // Switch back to SPI0_HW
+  env.bus.acquire(BusMode::SPI0_HW);
+  CHECK(g_spiActive);
+  check_wp_hold_high();
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -484,6 +547,7 @@ int main() {
   test_qspi_4byte_addr();
   test_sys_get_status();
   test_swd_not_implemented();
+  test_flash_bus_wp_hold();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

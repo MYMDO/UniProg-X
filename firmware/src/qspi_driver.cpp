@@ -12,111 +12,67 @@
 // Inline delay for clock timing (can be adjusted for speed)
 #define QSPI_CLOCK_DELAY() delayMicroseconds(0)
 
-QSPIDriver::QSPIDriver()
-    : _mode(QSPIMode::STANDARD), csPin(Board::PIN_SPI_CS),
+QSPIDriver::QSPIDriver(FlashBus &bus)
+    : _bus(bus), _mode(QSPIMode::STANDARD), csPin(Board::PIN_SPI_CS),
       clkPin(Board::PIN_SPI_SCK), mosiPin(Board::PIN_SPI_MOSI),
       misoPin(Board::PIN_SPI_MISO) {}
 
 void QSPIDriver::begin() {
   LOG_INFO(TAG, "Initializing QSPI Driver");
-
-  // Initialize standard SPI pins
-  pinMode(csPin, OUTPUT);
-  digitalWrite(csPin, HIGH);
-
-  pinMode(clkPin, OUTPUT);
-  digitalWrite(clkPin, LOW);
-
-  // Note: MOSI/MISO are handled dynamically based on mode
-
-  // Ensure WP/HOLD (IO2/IO3) are inactive by default
-  pinMode(Board::PIN_QSPI_IO2, OUTPUT);
-  digitalWrite(Board::PIN_QSPI_IO2, HIGH);
-
-  pinMode(Board::PIN_QSPI_IO3, OUTPUT);
-  digitalWrite(Board::PIN_QSPI_IO3, HIGH);
+  _mode = QSPIMode::STANDARD;
+  // Bus pins are initialized by FlashBus::begin() in setup()
 }
 
 void QSPIDriver::setMode(QSPIMode mode) {
   _mode = mode;
 
-  if (mode == QSPIMode::STANDARD || mode == QSPIMode::DUAL_OUT ||
-      mode == QSPIMode::DUAL_IO) {
-    // Standard and Dual modes: IO2/IO3 should be HIGH (disable WP/HOLD)
+  if (mode == QSPIMode::STANDARD) {
     setStandardMode();
+  } else if (mode == QSPIMode::DUAL_OUT || mode == QSPIMode::DUAL_IO) {
+    _bus.acquire(BusMode::GPIO_2BIT);
   } else {
-    // Quad and QPI modes: All IOs active
     setQuadMode();
   }
 }
 
-void QSPIDriver::setStandardMode() {
-  // Restore GPIO control of CLK/CS (in case hardware SPI0 was active)
-  pinMode(QSPI_PIN_CS, OUTPUT);
-  pinMode(QSPI_PIN_CLK, OUTPUT);
-  digitalWrite(QSPI_PIN_CLK, LOW);
+void QSPIDriver::setStandardMode() { _bus.acquire(BusMode::GPIO_1BIT); }
 
-  // IO0 = output (MOSI), IO1 = input with pullup (MISO)
-  pinMode(QSPI_PIN_IO0, OUTPUT);
-  pinMode(QSPI_PIN_IO1, INPUT_PULLUP);
-
-  // IO2 and IO3 pulled HIGH to disable /WP and /HOLD
-  pinMode(QSPI_PIN_IO2, OUTPUT);
-  pinMode(QSPI_PIN_IO3, OUTPUT);
-  digitalWrite(QSPI_PIN_IO2, HIGH);
-  digitalWrite(QSPI_PIN_IO3, HIGH);
-}
-
-void QSPIDriver::setQuadMode() {
-  // Restore GPIO control of CLK/CS (in case hardware SPI0 was active)
-  pinMode(QSPI_PIN_CS, OUTPUT);
-  pinMode(QSPI_PIN_CLK, OUTPUT);
-  digitalWrite(QSPI_PIN_CLK, LOW);
-
-  // All IOs initially as outputs for sending
-  pinMode(QSPI_PIN_IO0, OUTPUT);
-  pinMode(QSPI_PIN_IO1, OUTPUT);
-  pinMode(QSPI_PIN_IO2, OUTPUT);
-  pinMode(QSPI_PIN_IO3, OUTPUT);
-}
+void QSPIDriver::setQuadMode() { _bus.acquire(BusMode::GPIO_4BIT); }
 
 void QSPIDriver::setIOsOutput() {
-  pinMode(QSPI_PIN_IO0, OUTPUT);
-  pinMode(QSPI_PIN_IO1, OUTPUT);
-  pinMode(QSPI_PIN_IO2, OUTPUT);
-  pinMode(QSPI_PIN_IO3, OUTPUT);
+  _bus.acquire(BusMode::GPIO_4BIT);
+  _bus.setDataDirection(true);
 }
 
 void QSPIDriver::setIOsInput() {
-  pinMode(QSPI_PIN_IO0, INPUT);
-  pinMode(QSPI_PIN_IO1, INPUT);
-  pinMode(QSPI_PIN_IO2, INPUT);
-  pinMode(QSPI_PIN_IO3, INPUT);
+  _bus.acquire(BusMode::GPIO_4BIT);
+  _bus.setDataDirection(false);
 }
 
 void QSPIDriver::setIO01Output() {
-  pinMode(QSPI_PIN_IO0, OUTPUT);
-  pinMode(QSPI_PIN_IO1, OUTPUT);
+  _bus.acquire(BusMode::GPIO_2BIT);
+  _bus.setDataDirection(true);
 }
 
 void QSPIDriver::setIO01Input() {
-  pinMode(QSPI_PIN_IO0, INPUT);
-  pinMode(QSPI_PIN_IO1, INPUT);
+  _bus.acquire(BusMode::GPIO_2BIT);
+  _bus.setDataDirection(false);
 }
 
 void QSPIDriver::csLow() {
-  // Ensure CLK/CS are back in GPIO mode even if hardware SPI ran previously
-  pinMode(QSPI_PIN_CLK, OUTPUT);
-  digitalWrite(QSPI_PIN_CLK, LOW);
-  pinMode(QSPI_PIN_CS, OUTPUT);
-
-  if (_mode == QSPIMode::STANDARD || _mode == QSPIMode::DUAL_OUT ||
-      _mode == QSPIMode::DUAL_IO) {
-    // Keep /WP and /HOLD inactive (HIGH) in 1-bit and 2-bit modes
-    pinMode(QSPI_PIN_IO2, OUTPUT);
-    pinMode(QSPI_PIN_IO3, OUTPUT);
-    digitalWrite(QSPI_PIN_IO2, HIGH);
-    digitalWrite(QSPI_PIN_IO3, HIGH);
+  switch (_mode) {
+  case QSPIMode::STANDARD:
+    _bus.acquire(BusMode::GPIO_1BIT);
+    break;
+  case QSPIMode::DUAL_OUT:
+  case QSPIMode::DUAL_IO:
+    _bus.acquire(BusMode::GPIO_2BIT);
+    break;
+  case QSPIMode::QUAD_OUT:
+  case QSPIMode::QUAD_IO:
+  case QSPIMode::QPI:
+    _bus.acquire(BusMode::GPIO_4BIT);
+    break;
   }
 
   digitalWrite(QSPI_PIN_CS, LOW);
@@ -294,7 +250,7 @@ void QSPIDriver::sendDummyCycles(uint8_t cycles) {
   switch (_mode) {
   case QSPIMode::STANDARD:
     // Keep IO2 (/WP) and IO3 (/HOLD) driven HIGH in 1-bit mode
-    pinMode(QSPI_PIN_IO1, INPUT_PULLUP);
+    _bus.setDataDirection(false);
     break;
   case QSPIMode::DUAL_OUT:
   case QSPIMode::DUAL_IO:
@@ -366,8 +322,7 @@ void QSPIDriver::readData(uint8_t *data, uint32_t len) {
 void QSPIDriver::transfer(const uint8_t *txData, uint8_t *rxData,
                           uint16_t len) {
   // Full-duplex transfer only in standard mode
-  pinMode(QSPI_PIN_IO0, OUTPUT);
-  pinMode(QSPI_PIN_IO1, INPUT_PULLUP);
+  _bus.acquire(BusMode::GPIO_1BIT);
 
   for (uint16_t i = 0; i < len; i++) {
     uint8_t txByte = txData ? txData[i] : 0xFF;

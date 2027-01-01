@@ -1,4 +1,5 @@
 #pragma once
+#include "flash_bus.h"
 #include <Arduino.h>
 #include <stdint.h>
 
@@ -32,7 +33,7 @@ public:
   /**
    * @brief Initialize QSPI driver and configure GPIO pins
    */
-  QSPIDriver(); // Constructor
+  explicit QSPIDriver(FlashBus &bus); // Constructor
   void begin();
 
   /**
@@ -122,6 +123,7 @@ public:
   void setQuadMode();
 
 private:
+  FlashBus &_bus;
   QSPIMode _mode = QSPIMode::STANDARD;
   uint32_t _clockDelay = 0; // For timing control
 

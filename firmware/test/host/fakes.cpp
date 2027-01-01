@@ -8,14 +8,35 @@
 CallLog g_log;
 
 // ---- QSPI ----
-QSPIDriver::QSPIDriver() { _mode = QSPIMode::STANDARD; }
+QSPIDriver::QSPIDriver(FlashBus &bus) : _bus(bus), _mode(QSPIMode::STANDARD) {}
 void QSPIDriver::begin() {}
-void QSPIDriver::setMode(QSPIMode m) { _mode = m; }
+void QSPIDriver::setMode(QSPIMode m) {
+  _mode = m;
+  if (m == QSPIMode::STANDARD)
+    _bus.acquire(BusMode::GPIO_1BIT);
+  else if (m == QSPIMode::DUAL_OUT || m == QSPIMode::DUAL_IO)
+    _bus.acquire(BusMode::GPIO_2BIT);
+  else
+    _bus.acquire(BusMode::GPIO_4BIT);
+}
 void QSPIDriver::sendCommand(uint8_t c) { g_log.add("cmd:" + std::to_string(c)); }
 void QSPIDriver::sendAddress(uint32_t a, uint8_t l) {
   g_log.add("addr:" + std::to_string(a) + ":" + std::to_string(l));
 }
-void QSPIDriver::sendDummyCycles(uint8_t c) { g_log.add("dummy:" + std::to_string(c)); }
+void QSPIDriver::sendDummyCycles(uint8_t c) {
+  g_log.add("dummy:" + std::to_string(c));
+  if (c == 0)
+    return;
+  if (_mode == QSPIMode::STANDARD) {
+    _bus.setDataDirection(false);
+  } else if (_mode == QSPIMode::DUAL_OUT || _mode == QSPIMode::DUAL_IO) {
+    _bus.acquire(BusMode::GPIO_2BIT);
+    _bus.setDataDirection(false);
+  } else {
+    _bus.acquire(BusMode::GPIO_4BIT);
+    _bus.setDataDirection(false);
+  }
+}
 void QSPIDriver::writeData(const uint8_t *, uint32_t n) { g_log.add("write:" + std::to_string(n)); }
 void QSPIDriver::readData(uint8_t *d, uint32_t n) {
   g_log.add("read:" + std::to_string(n));
