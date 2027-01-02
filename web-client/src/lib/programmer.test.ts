@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ChipDef } from './chips';
-import { OpupCmd, OpupPacket } from './opup';
+import { OpupCmd, OpupPacket, QSPIMode } from './opup';
 import { ChipProgrammer, OpupCommandClient } from './programmer';
 
 const testChip3v3: ChipDef = {
@@ -81,5 +81,53 @@ describe('ChipProgrammer', () => {
     const ctrl = new AbortController();
     ctrl.abort();
     await expect(prog.readChip(testChip3v3, 'Read', { signal: ctrl.signal })).rejects.toThrow(/cancelled/);
+  });
+
+  it('uses QSPI_STREAM_READ in Standard mode and QSPI_FAST_READ in Dual/Quad modes', async () => {
+    const mem = new Uint8Array(4096).fill(0xab);
+    const { client, commands } = makeFakeClient(mem);
+    const prog = new ChipProgrammer(client);
+    await prog.readChip(testChip3v3, 'Std', { qspiMode: QSPIMode.STANDARD });
+    expect(commands).toEqual([OpupCmd.QSPI_STREAM_READ]);
+
+    const seen: { cmd: OpupCmd; payload?: Uint8Array }[] = [];
+    const logs: string[] = [];
+    const qspiClient: OpupCommandClient = {
+      async sendCommand(cmd, payload) {
+        seen.push({ cmd, payload });
+        if (cmd === OpupCmd.QSPI_CMD) {
+          return { seq: 1, cmd, flags: 0x01, payload: new Uint8Array([0x00]) }; // QE=0
+        }
+        if (cmd === OpupCmd.QSPI_FAST_READ) {
+          return { seq: 1, cmd, flags: 0x01, payload: mem };
+        }
+        return { seq: 1, cmd, flags: 0x01, payload: new Uint8Array([payload?.[0] ?? 0]) };
+      },
+      async sendStreamCommand() {
+        throw new Error('Should not stream in Dual/Quad mode');
+      },
+    };
+    const qspiProg = new ChipProgrammer(qspiClient);
+    await qspiProg.readChip(testChip3v3, 'Dual', { qspiMode: QSPIMode.DUAL_OUT });
+    expect(seen.map((s) => s.cmd)).toEqual([
+      OpupCmd.QSPI_SET_MODE,
+      OpupCmd.QSPI_FAST_READ,
+      OpupCmd.QSPI_SET_MODE,
+    ]);
+    expect(seen[0].payload?.[0]).toBe(QSPIMode.DUAL_OUT);
+    expect(seen[2].payload?.[0]).toBe(QSPIMode.STANDARD);
+
+    seen.length = 0;
+    await qspiProg.readChip(testChip3v3, 'Quad', {
+      qspiMode: QSPIMode.QUAD_OUT,
+      onLog: (m) => logs.push(m),
+    });
+    expect(seen.map((s) => s.cmd)).toEqual([
+      OpupCmd.QSPI_CMD,
+      OpupCmd.QSPI_SET_MODE,
+      OpupCmd.QSPI_FAST_READ,
+      OpupCmd.QSPI_SET_MODE,
+    ]);
+    expect(logs.some((l) => l.includes('QE bit is 0'))).toBe(true);
   });
 });

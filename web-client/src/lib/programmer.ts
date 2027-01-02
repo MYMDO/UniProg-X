@@ -4,7 +4,7 @@ import {
     buildQspiStreamReadPayload,
     chooseFlashAddressing,
 } from './flash/addressing';
-import { OpupCmd, OpupPacket } from './opup';
+import { OpupCmd, OpupPacket, QSPIMode } from './opup';
 
 export interface OpupCommandClient {
     sendCommand(cmd: OpupCmd, payload?: Uint8Array): Promise<OpupPacket>;
@@ -26,6 +26,7 @@ export interface ProgressInfo {
 
 export interface OperationOptions {
     signal?: AbortSignal;
+    qspiMode?: QSPIMode;
     onProgress?: (info: ProgressInfo) => void;
     onLog?: (msg: string) => void;
 }
@@ -70,24 +71,69 @@ export class ChipProgrammer {
 
         if (chip.type === 'SPI') {
             const addrPlan = chooseFlashAddressing(chip.size, chip.jedecId);
-            const streamBlock = 256 * 1024;
-            let offset = 0;
-            while (offset < totalSize) {
-                throwIfAborted(opts.signal);
-                const reqLen = Math.min(streamBlock, totalSize - offset);
-                const payload = buildQspiStreamReadPayload(addrPlan, offset, reqLen, 0);
-                const blockStart = offset;
-                await this.client.sendStreamCommand(
-                    OpupCmd.QSPI_STREAM_READ,
-                    payload,
-                    reqLen,
-                    (chunk, recTotal) => {
-                        out.set(chunk, blockStart + recTotal - chunk.length);
-                        report(blockStart + recTotal);
+            const mode = opts.qspiMode ?? QSPIMode.STANDARD;
+
+            if (mode === QSPIMode.QPI) {
+                throw new Error('QPI (4-4-4) requires 0x38 Enter QPI sequence; use Standard HW DMA or Dual/Quad modes.');
+            }
+
+            if (mode === QSPIMode.STANDARD) {
+                const streamBlock = 256 * 1024;
+                let offset = 0;
+                while (offset < totalSize) {
+                    throwIfAborted(opts.signal);
+                    const reqLen = Math.min(streamBlock, totalSize - offset);
+                    const payload = buildQspiStreamReadPayload(addrPlan, offset, reqLen, 0);
+                    const blockStart = offset;
+                    await this.client.sendStreamCommand(
+                        OpupCmd.QSPI_STREAM_READ,
+                        payload,
+                        reqLen,
+                        (chunk, recTotal) => {
+                            out.set(chunk, blockStart + recTotal - chunk.length);
+                            report(blockStart + recTotal);
+                        }
+                    );
+                    offset += reqLen;
+                    await delay(0);
+                }
+            } else {
+                if (mode === QSPIMode.QUAD_OUT || mode === QSPIMode.QUAD_IO) {
+                    const sr2Pkt = await this.client.sendCommand(
+                        OpupCmd.QSPI_CMD,
+                        new Uint8Array([0x35, 1, 0x00])
+                    );
+                    const sr2 = sr2Pkt.payload[0] ?? 0;
+                    if ((sr2 & 0x02) === 0) {
+                        opts.onLog?.(
+                            'Warning: SR2 QE bit is 0 — Quad read requires QE=1 and IO2/IO3 wired.'
+                        );
                     }
-                );
-                offset += reqLen;
-                await delay(0);
+                }
+
+                await this.client.sendCommand(OpupCmd.QSPI_SET_MODE, new Uint8Array([mode]));
+                try {
+                    const maxPages = 16; // 4096 B max per QSPI_FAST_READ
+                    const blockBytes = maxPages * 256;
+                    for (let offset = 0; offset < totalSize; offset += blockBytes) {
+                        throwIfAborted(opts.signal);
+                        const reqLen = Math.min(blockBytes, totalSize - offset);
+                        const pages = Math.max(1, Math.ceil(reqLen / 256));
+                        const payload = new Uint8Array(addrPlan.addrLen + 1);
+                        for (let i = 0; i < addrPlan.addrLen; i++) {
+                            payload[i] = (offset >>> (i * 8)) & 0xff;
+                        }
+                        payload[addrPlan.addrLen] = pages;
+                        const resp = await this.client.sendCommand(OpupCmd.QSPI_FAST_READ, payload);
+                        out.set(resp.payload.subarray(0, reqLen), offset);
+                        report(offset + reqLen);
+                        await delay(0);
+                    }
+                } finally {
+                    await this.client
+                        .sendCommand(OpupCmd.QSPI_SET_MODE, new Uint8Array([QSPIMode.STANDARD]))
+                        .catch(() => {});
+                }
             }
         } else if (chip.type === 'I2C') {
             const chunkSize = 256;

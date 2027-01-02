@@ -195,12 +195,12 @@ export function is3v3Safe(chip?: ChipDef | null): boolean {
  */
 export function getQSPIModeName(mode: QSPIMode): string {
     switch (mode) {
-        case QSPIMode.STANDARD: return 'Standard (1-1-1)';
-        case QSPIMode.DUAL_OUT: return 'Dual Output (1-1-2)';
-        case QSPIMode.DUAL_IO: return 'Dual I/O (1-2-2)';
-        case QSPIMode.QUAD_OUT: return 'Quad Output (1-1-4)';
-        case QSPIMode.QUAD_IO: return 'Quad I/O (1-4-4)';
-        case QSPIMode.QPI: return 'QPI (4-4-4)';
+        case QSPIMode.STANDARD: return 'Standard 1-1-1 (HW DMA · Fast)';
+        case QSPIMode.DUAL_OUT: return 'Dual Out 1-1-2 (GPIO)';
+        case QSPIMode.DUAL_IO: return 'Dual I/O 1-2-2 (GPIO)';
+        case QSPIMode.QUAD_OUT: return 'Quad Out 1-1-4 (GPIO · QE)';
+        case QSPIMode.QUAD_IO: return 'Quad I/O 1-4-4 (GPIO · QE)';
+        case QSPIMode.QPI: return 'QPI 4-4-4 (Unsupported)';
         default: return 'Unknown';
     }
 }
