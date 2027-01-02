@@ -238,7 +238,7 @@ public:
         qspi.csLow();
         qspi.sendCommand(fastReadCmd);
         qspi.sendAddress(addr, addrLen);
-        qspi.sendDummyCycles(dummyCycles);
+        qspi.sendModeAndDummyCycles(dummyCycles);
         qspi.readData(respData, totalLen);
         qspi.csHigh();
       }
@@ -286,7 +286,7 @@ public:
     }
 
     // ============================================
-    // 0x2A: QSPI_STREAM_READ (DMA double-buffered HW SPI0 read)
+    // 0x2A: QSPI_STREAM_READ (HW SPI0 DMA in STANDARD; PIO0+DMA in Dual/Quad)
     // Request: [Cmd:1][AddrLen:1][Addr:3-4 LE][DummyCycles:1][TotalLen:4 LE]
     // Response: sequence of OPUP frames (max 4096 B each) totaling TotalLen
     // ============================================
@@ -309,11 +309,6 @@ public:
       }
 
       uint8_t dummyCycles = payload[2 + addrLen];
-      if ((dummyCycles % 8) != 0 || (dummyCycles / 8) > 4) {
-        respLen = 0;
-        return false;
-      }
-
       size_t lenOff = 3 + addrLen;
       uint32_t totalLen = (uint32_t)payload[lenOff] |
                           ((uint32_t)payload[lenOff + 1] << 8) |
@@ -328,13 +323,39 @@ public:
         OPUP_QSPI *self;
       } sctx{this};
 
-      bool ok = qspi.streamReadHw(
-          flashCmd, addr, addrLen, dummyCycles, totalLen,
-          [](const uint8_t *data, uint16_t chunkLen, void *ctx) {
-            auto *s = static_cast<StreamCtx *>(ctx);
-            s->self->sendStreamChunk(OpupCmd::QSPI_STREAM_READ, data, chunkLen);
-          },
-          &sctx);
+      bool ok = false;
+      QSPIMode mode = qspi.getMode();
+      if (mode == QSPIMode::STANDARD) {
+        if ((dummyCycles % 8) != 0 || (dummyCycles / 8) > 4) {
+          respLen = 0;
+          return false;
+        }
+        ok = qspi.streamReadHw(
+            flashCmd, addr, addrLen, dummyCycles, totalLen,
+            [](const uint8_t *data, uint16_t chunkLen, void *ctx) {
+              auto *s = static_cast<StreamCtx *>(ctx);
+              s->self->sendStreamChunk(OpupCmd::QSPI_STREAM_READ, data,
+                                       chunkLen);
+            },
+            &sctx);
+      } else if (mode == QSPIMode::DUAL_OUT || mode == QSPIMode::DUAL_IO ||
+                 mode == QSPIMode::QUAD_OUT || mode == QSPIMode::QUAD_IO) {
+        if (dummyCycles > 32) {
+          respLen = 0;
+          return false;
+        }
+        ok = qspi.streamReadPio(
+            flashCmd, addr, addrLen, dummyCycles, totalLen,
+            [](const uint8_t *data, uint16_t chunkLen, void *ctx) {
+              auto *s = static_cast<StreamCtx *>(ctx);
+              s->self->sendStreamChunk(OpupCmd::QSPI_STREAM_READ, data,
+                                       chunkLen);
+            },
+            &sctx);
+      } else {
+        respLen = 0;
+        return false;
+      }
       if (!ok) {
         setError(OPUP_ERR_CMD_FAILED, "SPI DMA error");
         respLen = 0;

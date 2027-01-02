@@ -256,7 +256,7 @@ export function ActionPanel({
                 <div className="text-[9px] leading-tight text-[#7a9ab8]">
                     {qspiMode === QSPIMode.STANDARD
                         ? 'HW SPI0 24 MHz DMA (~630 KiB/s)'
-                        : 'GPIO bit-bang test mode (slower than HW DMA)'}
+                        : 'PIO0 + DMA (~16.6 MHz SCK)'}
                 </div>
             </div>
 

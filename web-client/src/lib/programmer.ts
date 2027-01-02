@@ -113,20 +113,52 @@ export class ChipProgrammer {
 
                 await this.client.sendCommand(OpupCmd.QSPI_SET_MODE, new Uint8Array([mode]));
                 try {
-                    const maxPages = 16; // 4096 B max per QSPI_FAST_READ
-                    const blockBytes = maxPages * 256;
-                    for (let offset = 0; offset < totalSize; offset += blockBytes) {
+                    const is4B = addrPlan.addrLen === 4;
+                    let readCmd: number;
+                    let dummyCycles: number;
+                    switch (mode) {
+                        case QSPIMode.DUAL_OUT:
+                            readCmd = is4B ? 0x3c : 0x3b;
+                            dummyCycles = 8;
+                            break;
+                        case QSPIMode.DUAL_IO:
+                            readCmd = is4B ? 0xbc : 0xbb;
+                            dummyCycles = 4;
+                            break;
+                        case QSPIMode.QUAD_OUT:
+                            readCmd = is4B ? 0x6c : 0x6b;
+                            dummyCycles = 8;
+                            break;
+                        case QSPIMode.QUAD_IO:
+                            readCmd = is4B ? 0xec : 0xeb;
+                            dummyCycles = 6;
+                            break;
+                        default:
+                            throw new Error(`Unsupported QSPI mode: ${mode}`);
+                    }
+                    const modePlan = { ...addrPlan, readCmd };
+                    const streamBlock = 256 * 1024;
+                    let offset = 0;
+                    while (offset < totalSize) {
                         throwIfAborted(opts.signal);
-                        const reqLen = Math.min(blockBytes, totalSize - offset);
-                        const pages = Math.max(1, Math.ceil(reqLen / 256));
-                        const payload = new Uint8Array(addrPlan.addrLen + 1);
-                        for (let i = 0; i < addrPlan.addrLen; i++) {
-                            payload[i] = (offset >>> (i * 8)) & 0xff;
-                        }
-                        payload[addrPlan.addrLen] = pages;
-                        const resp = await this.client.sendCommand(OpupCmd.QSPI_FAST_READ, payload);
-                        out.set(resp.payload.subarray(0, reqLen), offset);
-                        report(offset + reqLen);
+                        const reqLen = Math.min(streamBlock, totalSize - offset);
+                        const payload = buildQspiStreamReadPayload(
+                            modePlan,
+                            offset,
+                            reqLen,
+                            dummyCycles
+                        );
+                        const blockStart = offset;
+                        await this.client.sendStreamCommand(
+                            OpupCmd.QSPI_STREAM_READ,
+                            payload,
+                            reqLen,
+                            (chunk, recTotal) => {
+                                out.set(chunk, blockStart + recTotal - chunk.length);
+                                report(blockStart + recTotal);
+                            }
+                        );
+                        offset += reqLen;
                         await delay(0);
                     }
                 } finally {

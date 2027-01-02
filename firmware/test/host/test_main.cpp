@@ -7,6 +7,7 @@
 #include "../../src/led_driver.h"
 #include "../../src/ota_manager.h"
 #include "../../src/qspi_driver.h"
+#include "../../src/qspi_pio_unpack.h"
 #include "../../src/spi_driver.h"
 #include "../../src/swd_driver.h"
 #include "../../src/util/sha256.h"
@@ -718,6 +719,113 @@ static void test_sha256_and_ota() {
   CHECK(frames.size() == 1 && frames[0].flags == OPUP_FLAG_RESP);
 }
 
+static void test_qspi_pio_unpack() {
+  uint8_t dualLut[256];
+  uint8_t quadLut[256];
+  qspiPioBuildDualLut(dualLut);
+  qspiPioBuildQuadLut(quadLut);
+
+  // Verify every pair of bytes 0x00..0xFF packs and unpacks cleanly even with
+  // injected noise on unrelated pins GP17 (bit1), GP18 (bit2), GP20 (bit4),
+  // and GP23 (bit7).
+  for (uint32_t b = 0; b < 256; b++) {
+    uint8_t b0 = (uint8_t)b;
+    uint8_t b1 = (uint8_t)(255 - b);
+
+    // Dual: IO0=GP19(bit3), IO1=GP16(bit0); inject noise on GP17,18,20,21,22,23
+    auto packDualNibble = [](uint8_t nib, uint8_t noise) -> uint8_t {
+      uint8_t hi = (uint8_t)((((nib >> 3) & 1u) << 0) | (((nib >> 2) & 1u) << 3));
+      uint8_t lo = (uint8_t)((((nib >> 1) & 1u) << 0) | (((nib >> 0) & 1u) << 3));
+      uint8_t n4_hi = (uint8_t)(hi | ((noise & 0x06u)));
+      uint8_t n4_lo = (uint8_t)(lo | (((noise >> 3) & 0x06u)));
+      return (uint8_t)((n4_hi << 4) | n4_lo);
+    };
+    uint32_t dualWord =
+        ((uint32_t)packDualNibble((uint8_t)(b0 >> 4), 0xA5u) << 24) |
+        ((uint32_t)packDualNibble((uint8_t)(b0 & 0x0Fu), 0x5Au) << 16) |
+        ((uint32_t)packDualNibble((uint8_t)(b1 >> 4), 0x3Cu) << 8) |
+        ((uint32_t)packDualNibble((uint8_t)(b1 & 0x0Fu), 0xC3u));
+    uint8_t dualOut[2] = {0, 0};
+    qspiPioUnpackWords(&dualWord, 1, dualLut, dualOut);
+    CHECK(dualOut[0] == b0);
+    CHECK(dualOut[1] == b1);
+
+    // Quad: IO3=GP22(bit6), IO2=GP21(bit5), IO1=GP16(bit0), IO0=GP19(bit3)
+    // Inject noise on GP17(bit1), GP18(bit2), GP20(bit4), GP23(bit7)
+    auto packQuadNibble = [](uint8_t nib, uint8_t noise) -> uint8_t {
+      uint8_t v = (uint8_t)((((nib >> 3) & 1u) << 6) |
+                            (((nib >> 2) & 1u) << 5) |
+                            (((nib >> 1) & 1u) << 0) |
+                            (((nib >> 0) & 1u) << 3));
+      return (uint8_t)(v | (noise & 0x96u));
+    };
+    uint32_t quadWord =
+        ((uint32_t)packQuadNibble((uint8_t)(b0 >> 4), 0x96u) << 24) |
+        ((uint32_t)packQuadNibble((uint8_t)(b0 & 0x0Fu), 0x12u) << 16) |
+        ((uint32_t)packQuadNibble((uint8_t)(b1 >> 4), 0x84u) << 8) |
+        ((uint32_t)packQuadNibble((uint8_t)(b1 & 0x0Fu), 0xFFu));
+    uint8_t quadOut[2] = {0, 0};
+    qspiPioUnpackWords(&quadWord, 1, quadLut, quadOut);
+    CHECK(quadOut[0] == b0);
+    CHECK(quadOut[1] == b1);
+  }
+}
+
+static void test_qspi_stream_read_pio() {
+  struct Case {
+    QSPIMode mode;
+    uint8_t cmd;
+    uint8_t dummy;
+    bool expectWpHoldHigh;
+  };
+  const Case cases[] = {
+      {QSPIMode::DUAL_OUT, 0x3B, 8, true},
+      {QSPIMode::DUAL_IO, 0xBB, 4, true},
+      {QSPIMode::QUAD_OUT, 0x6B, 8, false},
+      {QSPIMode::QUAD_IO, 0xEB, 6, false},
+  };
+
+  for (const auto &c : cases) {
+    TestEnv env;
+    env.qspi.setMode(c.mode);
+    g_log.clear();
+    Serial.tx.clear();
+    Serial.push(build_frame(
+        0xB5, OpupCmd::QSPI_STREAM_READ,
+        {c.cmd, 3, 0x00, 0x00, 0x00, c.dummy, 0x00, 0x10, 0x00, 0x00}));
+    env.opup.update();
+    auto frames = parse_frames(Serial.tx);
+    CHECK(frames.size() == 1);
+    if (frames.size() == 1) {
+      CHECK(frames[0].crc_ok && frames[0].flags == OPUP_FLAG_RESP &&
+            frames[0].payload.size() == 4096);
+    }
+    CHECK(g_log.has("pio_stream:4096"));
+    CHECK(g_log.has("cmd:" + std::to_string(c.cmd)));
+    CHECK(g_log.has("mode_dummy:" + std::to_string(c.dummy)));
+    if (c.expectWpHoldHigh) {
+      CHECK(g_pinMode[Board::PIN_QSPI_IO2] == OUTPUT &&
+            g_pinVal[Board::PIN_QSPI_IO2] == HIGH);
+      CHECK(g_pinMode[Board::PIN_QSPI_IO3] == OUTPUT &&
+            g_pinVal[Board::PIN_QSPI_IO3] == HIGH);
+    }
+  }
+
+  // QPI mode must reject QSPI_STREAM_READ
+  TestEnv env;
+  env.qspi.setMode(QSPIMode::QPI);
+  g_log.clear();
+  Serial.tx.clear();
+  Serial.push(build_frame(
+      0xB6, OpupCmd::QSPI_STREAM_READ,
+      {0xEB, 3, 0x00, 0x00, 0x00, 6, 0x00, 0x01, 0x00, 0x00}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1 &&
+        frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+  CHECK(g_log.calls.empty());
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -734,6 +842,8 @@ int main() {
   test_swd_not_implemented();
   test_flash_bus_wp_hold();
   test_qspi_stream_read();
+  test_qspi_pio_unpack();
+  test_qspi_stream_read_pio();
   test_qspi_bulk_write();
   test_sha256_and_ota();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);

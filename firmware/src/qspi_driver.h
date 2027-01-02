@@ -67,6 +67,16 @@ public:
                     StreamChunkCallback onChunk, void *ctx);
 
   /**
+   * @brief Streaming Dual/Quad read using RP2040 PIO0 + DMA double-buffering.
+   * Supports DUAL_OUT, DUAL_IO, QUAD_OUT, QUAD_IO on the fixed Board.h pins.
+   * Keeps /WP (IO2) and /HOLD (IO3) driven HIGH in Dual modes.
+   * Always restores GP18 (SCK) back to SIO GPIO output LOW before returning.
+   */
+  bool streamReadPio(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                     uint8_t dummyCycles, uint32_t totalLen,
+                     StreamChunkCallback onChunk, void *ctx);
+
+  /**
    * @brief Bulk 1-bit page write using hardware SPI0 (WREN + PP + WIP poll).
    * Splits data on pageSize boundaries. When (flags & 0x01) is set, skips
    * pages/slices whose bytes are all 0xFF.
@@ -93,6 +103,12 @@ public:
    * @param cycles Number of dummy cycles
    */
   void sendDummyCycles(uint8_t cycles);
+
+  /**
+   * @brief Send non-CRM mode byte (0xFF) for Dual/Quad I/O modes followed by
+   * remaining dummy clock cycles.
+   */
+  void sendModeAndDummyCycles(uint8_t dummyCycles);
 
   /**
    * @brief Write data (respects current mode for data phase)

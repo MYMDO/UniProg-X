@@ -416,7 +416,7 @@ export function App() {
         setQspiMode(mode);
         handleLog(
             `SPI/QSPI read mode set to ${mode}${
-                mode === QSPIMode.STANDARD ? ' (HW SPI0 DMA)' : ' (GPIO QSPI_FAST_READ)'
+                mode === QSPIMode.STANDARD ? ' (HW SPI0 DMA)' : ' (PIO0 DMA)'
             }`
         );
     };
