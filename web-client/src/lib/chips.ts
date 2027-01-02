@@ -1,4 +1,5 @@
 import { QSPIMode } from './opup';
+import { JedecId, SfdpInfo } from './flash/sfdp';
 import spiFlashDb from '../../../shared/chipdb/spi_flash.json';
 import i2cEepromDb from '../../../shared/chipdb/i2c_eeprom.json';
 import avrDb from '../../../shared/chipdb/avr.json';
@@ -19,6 +20,9 @@ export interface ChipDef {
     address?: number; // I2C 7-bit address
     jedec?: [number, number, number]; // [mfr, memType, capCode]
     jedecId?: number; // JEDEC manufacturer ID (e.g., 0xEF for Winbond)
+    jedecBank?: number; // 1-based JEP106 continuation bank
+    sfdp?: SfdpInfo; // Parsed JESD216 SFDP metadata
+    sfdpAuto?: boolean; // Synthesized automatically from SFDP
     signature?: string; // AVR signature hex
     idcode?: string; // SWD IDCODE hex
     package?: string;
@@ -168,6 +172,73 @@ export function identifySpiChip(
         jedec: [manId, typeId, capId],
         jedecId: manId,
         qspiModes: [QSPIMode.STANDARD],
+    };
+}
+
+function qspiModesFromSfdp(sfdp?: SfdpInfo | null): QSPIMode[] | undefined {
+    if (!sfdp) return undefined;
+    const modes: QSPIMode[] = [QSPIMode.STANDARD];
+    if (sfdp.supports112) modes.push(QSPIMode.DUAL_OUT);
+    if (sfdp.supports122) modes.push(QSPIMode.DUAL_IO);
+    if (sfdp.supports114) modes.push(QSPIMode.QUAD_OUT);
+    if (sfdp.supports144) modes.push(QSPIMode.QUAD_IO);
+    return modes;
+}
+
+/**
+ * Identify an SPI NOR flash chip from a full JEDEC 0x7F-aware probe and
+ * optional JESD216 SFDP table.
+ */
+export function identifySpiChipFromProbe(
+    jedec: JedecId,
+    sfdp?: SfdpInfo | null
+): ChipDef | undefined {
+    const sfdpModes = qspiModesFromSfdp(sfdp);
+
+    if (jedec.bank === 1) {
+        const match = identifySpiChip(jedec.mfr, jedec.memType, jedec.capCode);
+        if (match) {
+            return {
+                ...match,
+                jedecBank: jedec.bank,
+                sfdp: sfdp ?? undefined,
+                pageSize: sfdp?.pageSize ?? match.pageSize,
+                sectorSize: sfdp?.sectorSize ?? match.sectorSize,
+                blockSize: sfdp?.blockSize ?? match.blockSize,
+                qspiModes: sfdpModes ?? match.qspiModes,
+            };
+        }
+    }
+
+    const capacity = sfdp?.densityBytes ?? capacityFromJedec(jedec.capCode);
+    if (capacity === undefined) {
+        return undefined;
+    }
+
+    const mfrHex = jedec.mfr.toString(16).toUpperCase().padStart(2, '0');
+    const typeHex = jedec.memType.toString(16).toUpperCase().padStart(2, '0');
+    const capHex = jedec.capCode.toString(16).toUpperCase().padStart(2, '0');
+    const sizeLabel =
+        capacity >= 1024 * 1024
+            ? `${capacity / (1024 * 1024)}MB`
+            : `${capacity / 1024}KB`;
+
+    return {
+        name: sfdp
+            ? `SFDP_B${jedec.bank}_${mfrHex}_${typeHex}_${capHex}_${sizeLabel}`
+            : `SPI_B${jedec.bank}_${mfrHex}_${sizeLabel}`,
+        manufacturer: `Bank ${jedec.bank} · 0x${mfrHex}`,
+        type: 'SPI',
+        size: capacity,
+        pageSize: sfdp?.pageSize ?? 256,
+        sectorSize: sfdp?.sectorSize ?? 4096,
+        blockSize: sfdp?.blockSize ?? 65536,
+        jedec: [jedec.mfr, jedec.memType, jedec.capCode],
+        jedecId: jedec.mfr,
+        jedecBank: jedec.bank,
+        sfdp: sfdp ?? undefined,
+        sfdpAuto: Boolean(sfdp),
+        qspiModes: sfdpModes ?? [QSPIMode.STANDARD],
     };
 }
 
