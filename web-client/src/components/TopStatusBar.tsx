@@ -8,10 +8,11 @@ import {
     ShieldCheck,
     Terminal,
     Unplug,
+    UploadCloud,
 } from 'lucide-react';
 import { CHIP_DB } from '../lib/chips';
 
-export type WorkspaceTab = 'hex' | 'chips' | 'security' | 'scripts' | 'monitor' | 'diagnostics';
+export type WorkspaceTab = 'hex' | 'chips' | 'security' | 'scripts' | 'monitor' | 'diagnostics' | 'firmware';
 
 export interface DeviceStatus {
     statusCode: number;
@@ -47,6 +48,7 @@ const TABS: { id: WorkspaceTab; label: string; icon: typeof FileCode2 }[] = [
     { id: 'scripts', label: 'Scripts', icon: Code2 },
     { id: 'monitor', label: 'Bus', icon: Activity },
     { id: 'diagnostics', label: 'Diag', icon: Terminal },
+    { id: 'firmware', label: 'FW', icon: UploadCloud },
 ];
 
 export function TopStatusBar({

@@ -6,6 +6,7 @@ on:
     paths:
       - "web-client/**"
       - "shared/chipdb/**"
+      - "firmware/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -19,7 +20,76 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  firmware-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: ${{ runner.os }}-pio-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Build yd_rp2040 firmware
+        working-directory: firmware
+        env:
+          PLATFORMIO_BUILD_FLAGS: -DFIRMWARE_GIT_SHA=\"${{ github.sha }}\"
+        run: pio run -e yd_rp2040
+
+      - name: Prepare firmware manifest and assets
+        run: |
+          mkdir -p pages-firmware
+          cp firmware/.pio/build/yd_rp2040/firmware.bin pages-firmware/uniprog-x-latest.bin
+          cp firmware/.pio/build/yd_rp2040/firmware.uf2 pages-firmware/uniprog-x-latest.uf2
+          python3 - <<'EOF'
+          import datetime, hashlib, json, os, re
+          ini = open("firmware/platformio.ini", encoding="utf-8").read()
+          m_ver = re.search(r'FIRMWARE_VERSION=\\"([^\\"]+)\\"', ini)
+          m_brd = re.search(r'FIRMWARE_BOARD=\\"([^\\"]+)\\"', ini)
+          version = m_ver.group(1) if m_ver else "2.1.0"
+          board = m_brd.group(1) if m_brd else "vccgnd_yd_rp2040"
+          git_sha = os.environ.get("GITHUB_SHA", "dev")[:7]
+          bin_path = "pages-firmware/uniprog-x-latest.bin"
+          raw = open(bin_path, "rb").read()
+          entry = {
+              "version": version,
+              "gitSha": git_sha,
+              "board": board,
+              "binFile": "uniprog-x-latest.bin",
+              "uf2File": "uniprog-x-latest.uf2",
+              "size": len(raw),
+              "sha256": hashlib.sha256(raw).hexdigest(),
+              "builtAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+          }
+          manifest = {"latest": entry, "releases": [entry]}
+          with open("pages-firmware/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(json.dumps(manifest, indent=2))
+          EOF
+
+      - name: Upload firmware assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-pages-assets
+          path: pages-firmware/
+          retention-days: 7
+
   build:
+    needs: firmware-build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -43,6 +113,12 @@ jobs:
       - name: Build production bundle
         working-directory: web-client
         run: npm run build
+
+      - name: Bundle firmware feed into dist/firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware-pages-assets
+          path: web-client/dist/firmware
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

@@ -220,6 +220,25 @@ Examples:
             size_kb = int(args.args[0]) if args.args else 4
             addr = int(args.args[1], 0) if len(args.args) > 1 else 0x100000
             client.flash_benchmark(size_kb, addr)
+
+        elif cmd == 'ota-info':
+            client.ota_info()
+
+        elif cmd == 'ota-update':
+            if len(args.args) < 1:
+                print("Usage: ota-update <firmware.bin> [version]")
+            else:
+                ver = args.args[1] if len(args.args) > 1 else "cli"
+                client.ota_update(args.args[0], version=ver)
+
+        elif cmd == 'ota-confirm':
+            client.ota_confirm()
+
+        elif cmd == 'ota-rollback':
+            client.ota_rollback()
+
+        elif cmd == 'bootloader':
+            client.enter_bootloader()
         
         else:
             print(f"Unknown command: {cmd}")

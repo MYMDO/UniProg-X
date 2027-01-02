@@ -64,7 +64,14 @@ enum OpupCmd : uint8_t {
   SWD_READ = 0x41,
   SWD_WRITE = 0x42,
 
-  BOOTLOADER = 0x50
+  BOOTLOADER = 0x50,
+  OTA_INFO = 0x51,     // JSON: version, gitSha, board, state, hasBackup, fsFree
+  OTA_BEGIN = 0x52,    // [TotalSize:4 LE][Sha256:32][VerLen:1][Ver:N]
+  OTA_CHUNK = 0x53,    // [Offset:4 LE][Data:N] -> [NextOffset:4 LE]
+  OTA_FINISH = 0x54,   // Verify /ota/new.bin SHA-256 + RP2040 vectors -> [Sha256:32]
+  OTA_APPLY = 0x55,    // Backup current FW, commit PicoOTA, deferred reboot
+  OTA_CONFIRM = 0x56,  // Confirm boot, disarm watchdog, delete /ota/new.bin
+  OTA_ROLLBACK = 0x57  // Schedule PicoOTA rollback to /ota/backup.bin
 };
 
 struct OpupPacket {

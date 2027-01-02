@@ -263,6 +263,48 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 - **Response**: Planned empty (success); currently returns `0x08 NOT_IMPLEMENTED`
 - **Description**: Write SWD AP or DP register
 
+## 9.1 Bootloader & OTA Commands (0x50 - 0x57)
+
+### 0x50: BOOTLOADER
+- **Request**: Empty payload
+- **Response**: Empty ACK (reboots into `RPI-RP2` USB bootloader ~80 ms after flushing the response)
+- **Description**: Enter RP2040 USB mass-storage recovery mode without pressing BOOT
+
+### 0x51: OTA_INFO
+- **Request**: Empty payload
+- **Response**: UTF-8 JSON `{"version","gitSha","board","state","bootAttempts","hasBackup","fsReady","fsFree"}`
+- **Description**: Query active firmware version, OTA boot state (`CONFIRMED`/`PENDING_CONFIRM`/`ROLLED_BACK`), backup presence, and free LittleFS bytes
+
+### 0x52: OTA_BEGIN
+- **Request**: `[TotalSize:4 LE][ExpectedSha256:32][VersionLen:1][Version:N]`
+- **Response**: Empty ACK
+- **Description**: Prepare `/ota/new.bin` in LittleFS and record expected size/SHA-256
+
+### 0x53: OTA_CHUNK
+- **Request**: `[Offset:4 LE][Data:N]`
+- **Response**: `[NextOffset:4 LE]`
+- **Description**: Append sequential firmware bytes to `/ota/new.bin`
+
+### 0x54: OTA_FINISH
+- **Request**: Empty payload
+- **Response**: `[ComputedSha256:32]`
+- **Description**: Re-read `/ota/new.bin` from Flash, validate RP2040 vector table (`SP` & `Reset`), and verify SHA-256 matches `OTA_BEGIN`
+
+### 0x55: OTA_APPLY
+- **Request**: Empty payload
+- **Response**: Empty ACK
+- **Description**: Back up running firmware to `/ota/backup.bin`, persist `PENDING_CONFIRM` state, commit `PicoOTA`, and schedule deferred reboot (~80 ms)
+
+### 0x56: OTA_CONFIRM
+- **Request**: Empty payload
+- **Response**: Empty ACK
+- **Description**: Confirm the new firmware boot, disarm watchdog auto-rollback, and remove `/ota/new.bin`
+
+### 0x57: OTA_ROLLBACK
+- **Request**: Empty payload
+- **Response**: Empty ACK
+- **Description**: Verify `/ota/backup.bin` and schedule `PicoOTA` rollback reboot
+
 ## 10. Error Handling
 
 When an error occurs, the device responds with:

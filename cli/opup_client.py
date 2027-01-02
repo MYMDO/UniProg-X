@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """OPUP v2 binary protocol client and low-level transport helpers."""
 
+import hashlib
+import json
 import struct
 import time
 import zlib
@@ -52,6 +54,13 @@ class OpupCmd:
     SWD_WRITE = 0x42
 
     BOOTLOADER = 0x50
+    OTA_INFO = 0x51
+    OTA_BEGIN = 0x52
+    OTA_CHUNK = 0x53
+    OTA_FINISH = 0x54
+    OTA_APPLY = 0x55
+    OTA_CONFIRM = 0x56
+    OTA_ROLLBACK = 0x57
 
 def init_crc32_table():
     """Kept for backwards compatibility; calculate_crc32 now uses zlib.crc32."""
@@ -579,5 +588,70 @@ class OPUPTransportClient:
             self.isp_exit()
             return s0, s1, s2
         return 0, 0, 0
+
+    def ota_info(self) -> Optional[dict]:
+        """Query firmware OTA info JSON (0x51)."""
+        ok, payload = self.send_command(OpupCmd.OTA_INFO, quiet=True)
+        if not ok:
+            print("✗ OTA_INFO failed")
+            return None
+        info = json.loads(payload.decode("utf-8"))
+        print(json.dumps(info, indent=2))
+        return info
+
+    def ota_update(self, bin_path: str, version: str = "cli") -> bool:
+        """Upload, verify on-chip SHA-256 + RP2040 vectors, backup & apply OTA."""
+        data = open(bin_path, "rb").read()
+        if len(data) < 512:
+            print("✗ Firmware image too small (< 512 B)")
+            return False
+        sp = struct.unpack_from("<I", data, 0x100)[0]
+        rv = struct.unpack_from("<I", data, 0x104)[0]
+        if not (0x20000000 <= sp <= 0x20042000 and 0x10000000 <= rv <= 0x10FFFFFF and (rv & 1)):
+            print(f"✗ Invalid RP2040 vector table (SP=0x{sp:08X}, Reset=0x{rv:08X})")
+            return False
+        digest = hashlib.sha256(data).digest()
+        ver_b = version.encode("utf-8")[:23]
+        begin_payload = struct.pack("<I", len(data)) + digest + bytes([len(ver_b)]) + ver_b
+        ok, _ = self.send_command(OpupCmd.OTA_BEGIN, begin_payload, quiet=True)
+        if not ok:
+            print("✗ OTA_BEGIN failed")
+            return False
+        chunk_size = 2048
+        for off in range(0, len(data), chunk_size):
+            chunk = data[off:off + chunk_size]
+            ok, _ = self.send_command(OpupCmd.OTA_CHUNK, struct.pack("<I", off) + chunk, quiet=True)
+            if not ok:
+                print(f"✗ OTA_CHUNK failed at 0x{off:X}")
+                return False
+            pct = ((off + len(chunk)) * 100) // len(data)
+            print(f"\r  Uploading: {pct}% ({off + len(chunk)}/{len(data)} B)", end="", flush=True)
+        print()
+        ok, fin = self.send_command(OpupCmd.OTA_FINISH, quiet=True)
+        if not ok or fin != digest:
+            print("✗ OTA_FINISH verification failed")
+            return False
+        print(f"✓ On-chip SHA-256 verified: {digest.hex()}")
+        ok, _ = self.send_command(OpupCmd.OTA_APPLY, quiet=True)
+        if not ok:
+            print("✗ OTA_APPLY failed")
+            return False
+        print("✓ OTA applied — device rebooting. Reconnect and run 'ota-confirm'.")
+        return True
+
+    def ota_confirm(self) -> bool:
+        ok, _ = self.send_command(OpupCmd.OTA_CONFIRM, quiet=True)
+        print("✓ Boot confirmed (watchdog disarmed)" if ok else "✗ OTA_CONFIRM failed")
+        return ok
+
+    def ota_rollback(self) -> bool:
+        ok, _ = self.send_command(OpupCmd.OTA_ROLLBACK, quiet=True)
+        print("✓ Rollback scheduled — device rebooting" if ok else "✗ OTA_ROLLBACK failed")
+        return ok
+
+    def enter_bootloader(self) -> bool:
+        ok, _ = self.send_command(OpupCmd.BOOTLOADER, quiet=True)
+        print("✓ Entering RPI-RP2 BOOTSEL mode" if ok else "✗ BOOTLOADER failed")
+        return ok
 
 
