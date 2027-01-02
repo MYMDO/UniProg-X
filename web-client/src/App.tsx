@@ -265,7 +265,12 @@ export function App() {
         setProgress(0);
         setSpeedKbps(null);
         setEtaSec(null);
-        return { signal: ctrl.signal, onProgress: applyProgress, onLog: handleLog };
+        return {
+            signal: ctrl.signal,
+            qspiMode,
+            onProgress: applyProgress,
+            onLog: handleLog,
+        };
     };
 
     const handleRead = async () => {
@@ -407,15 +412,13 @@ export function App() {
         }
     };
 
-    const handleSetQspiMode = async (mode: QSPIMode) => {
-        if (!connected) return;
-        try {
-            const pkt = await opupClient.sendCommand(OpupCmd.QSPI_SET_MODE, new Uint8Array([mode]));
-            setQspiMode((pkt.payload[0] ?? mode) as QSPIMode);
-            handleLog(`QSPI mode set to ${mode}`);
-        } catch (err: unknown) {
-            handleLog(`Set QSPI mode failed: ${getErrorMessage(err)}`);
-        }
+    const handleSetQspiMode = (mode: QSPIMode) => {
+        setQspiMode(mode);
+        handleLog(
+            `SPI/QSPI read mode set to ${mode}${
+                mode === QSPIMode.STANDARD ? ' (HW SPI0 DMA)' : ' (GPIO QSPI_FAST_READ)'
+            }`
+        );
     };
 
     const handleLoadFile = async (file: File) => {

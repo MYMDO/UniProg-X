@@ -247,13 +247,17 @@ export function ActionPanel({
                         QSPIMode.DUAL_IO,
                         QSPIMode.QUAD_OUT,
                         QSPIMode.QUAD_IO,
-                        QSPIMode.QPI,
                     ].map((m) => (
                         <option key={m} value={m}>
                             {getQSPIModeName(m)}
                         </option>
                     ))}
                 </select>
+                <div className="text-[9px] leading-tight text-[#7a9ab8]">
+                    {qspiMode === QSPIMode.STANDARD
+                        ? 'HW SPI0 24 MHz DMA (~630 KiB/s)'
+                        : 'GPIO bit-bang test mode (slower than HW DMA)'}
+                </div>
             </div>
 
             {/* Progress */}
