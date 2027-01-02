@@ -5,6 +5,7 @@
 // LED feedback is injected via setHooks()
 
 OPUP::OPUP() {
+  _transport = nullptr;
   hookActivity = nullptr;
   hookStatus = nullptr;
   state = WAIT_SOF;
@@ -14,6 +15,10 @@ OPUP::OPUP() {
   currentSeq = 0;
   currentCmd = 0;
   currentFlags = 0;
+}
+
+void OPUP::setTransport(const OPUPTransport *transport) {
+  _transport = transport;
 }
 
 void OPUP::setHooks(void (*activity)(bool), void (*status)(uint8_t)) {
@@ -37,8 +42,8 @@ void OPUP::update() {
     rxIndex = 0;
   }
 
-  while (Serial.available()) {
-    uint8_t byte = Serial.read();
+  while (_transport ? _transport->available() : Serial.available()) {
+    uint8_t byte = (uint8_t)(_transport ? _transport->read() : Serial.read());
     lastRxTime = millis();
     if (feedByte(byte)) {
       resyncFromBuffer(1, rxIndex);
@@ -217,18 +222,30 @@ void OPUP::sendResponse(uint8_t cmd, uint8_t seq, const uint8_t *data,
   }
   crc ^= 0xFFFFFFFF;
 
-  // Send header + payload + CRC
-  Serial.write(header, 6);
-  if (len > 0 && data != nullptr) {
-    Serial.write(data, len);
-  }
-
   // CRC32 in little-endian
   uint8_t crcBytes[4];
   crcBytes[0] = crc & 0xFF;
   crcBytes[1] = (crc >> 8) & 0xFF;
   crcBytes[2] = (crc >> 16) & 0xFF;
   crcBytes[3] = (crc >> 24) & 0xFF;
+
+  if (_transport != nullptr) {
+    // Coalesce full OPUP frame so bridge sends it in a single parallel burst.
+    static uint8_t frameBuf[OPUP_MAX_PAYLOAD + 10];
+    memcpy(frameBuf, header, 6);
+    if (len > 0 && data != nullptr) {
+      memcpy(&frameBuf[6], data, len);
+    }
+    memcpy(&frameBuf[6 + len], crcBytes, 4);
+    _transport->write(frameBuf, (size_t)(6 + len + 4));
+    return;
+  }
+
+  // Send header + payload + CRC
+  Serial.write(header, 6);
+  if (len > 0 && data != nullptr) {
+    Serial.write(data, len);
+  }
   Serial.write(crcBytes, 4);
 }
 

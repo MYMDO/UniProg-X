@@ -6,6 +6,7 @@
 #include "isp_driver.h"
 #include "led_driver.h"
 #include "ota_manager.h"
+#include "parallel_bridge.h"
 #include "qspi_driver.h"
 #include "spi_driver.h"
 #include "swd_driver.h"
@@ -33,6 +34,17 @@ ISPDriver isp;
 SWDDriver swd;
 LEDDriver led;
 OtaManager ota;
+
+#ifdef UNIPROG_PARALLEL_BRIDGE
+ParallelBridge parallelBridge;
+static int bridgeAvailable() { return parallelBridge.available(); }
+static int bridgeRead() { return parallelBridge.read(); }
+static size_t bridgeWrite(const uint8_t *buf, size_t len) {
+  return parallelBridge.write(buf, len);
+}
+static const OPUPTransport kBridgeTransport = {bridgeAvailable, bridgeRead,
+                                               bridgeWrite};
+#endif
 
 // Protocol Handler
 OPUP opup;
@@ -100,6 +112,11 @@ void setup() {
 
   // LED feedback hooks
   opup.setHooks(opupActivityHook, opupStatusHook);
+
+#ifdef UNIPROG_PARALLEL_BRIDGE
+  parallelBridge.begin();
+  opup.setTransport(&kBridgeTransport);
+#endif
 
   // Start Protocol Handler
   opup.begin();

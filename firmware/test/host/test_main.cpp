@@ -826,9 +826,45 @@ static void test_qspi_stream_read_pio() {
   CHECK(g_log.calls.empty());
 }
 
+static std::vector<uint8_t> g_tRx;
+static size_t g_tRxPos = 0;
+static std::vector<uint8_t> g_tTx;
+static size_t g_tWriteCalls = 0;
+static int t_available() { return (int)(g_tRx.size() - g_tRxPos); }
+static int t_read() { return g_tRxPos < g_tRx.size() ? g_tRx[g_tRxPos++] : -1; }
+static size_t t_write(const uint8_t *buf, size_t len) {
+  g_tWriteCalls++;
+  g_tTx.insert(g_tTx.end(), buf, buf + len);
+  return len;
+}
+
+static void test_custom_transport() {
+  TestEnv env;
+  g_tRx = build_frame(0x77, OpupCmd::SYS_PING, {});
+  g_tRxPos = 0;
+  g_tTx.clear();
+  g_tWriteCalls = 0;
+  Serial.tx.clear();
+
+  static const OPUPTransport tr = {t_available, t_read, t_write};
+  env.opup.setTransport(&tr);
+  env.opup.update();
+
+  CHECK(Serial.tx.empty());
+  CHECK(g_tWriteCalls == 1);
+  auto frames = parse_frames(g_tTx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok && frames[0].seq == 0x77 &&
+          frames[0].cmd == OpupCmd::SYS_PING &&
+          frames[0].flags == OPUP_FLAG_RESP);
+  }
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
+  test_custom_transport();
   test_unknown_cmd();
   test_byte_by_byte();
   test_garbage_before_sof();

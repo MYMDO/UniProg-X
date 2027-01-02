@@ -82,11 +82,20 @@ struct OpupPacket {
   uint8_t *data;
 };
 
+struct OPUPTransport {
+  int (*available)();
+  int (*read)();
+  size_t (*write)(const uint8_t *buf, size_t len);
+};
+
 class OPUP {
 public:
   OPUP();
   void begin();
   void update();
+
+  // Optional transport override (default nullptr -> Arduino Serial).
+  void setTransport(const OPUPTransport *transport);
 
   // Optional callbacks (LED feedback); default: none
   void setHooks(void (*activity)(bool), void (*status)(uint8_t));
@@ -116,6 +125,7 @@ private:
   uint8_t currentFlags;
 
   OPUPRegistry registry;
+  const OPUPTransport *_transport;
   void (*hookActivity)(bool);
   void (*hookStatus)(uint8_t);
 
