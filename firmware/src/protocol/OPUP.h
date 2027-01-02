@@ -51,8 +51,9 @@ enum OpupCmd : uint8_t {
   QSPI_SET_MODE = 0x25,  // Set QSPI mode (0-5)
   QSPI_READ = 0x26,      // Read with current mode
   QSPI_WRITE = 0x27,     // Write with current mode
-  QSPI_FAST_READ = 0x28, // Fast page read
-  QSPI_CMD = 0x29,       // Raw command execution
+  QSPI_FAST_READ = 0x28,   // Fast page read
+  QSPI_CMD = 0x29,         // Raw command execution
+  QSPI_STREAM_READ = 0x2A, // Streaming HW SPI0 DMA read (multi-frame)
 
   ISP_ENTER = 0x30,
   ISP_XFER = 0x31,
@@ -83,7 +84,7 @@ public:
   void setHooks(void (*activity)(bool), void (*status)(uint8_t));
 
   // Send a response packet
-  void sendResponse(uint8_t cmd, uint8_t seq, uint8_t *data, uint16_t len,
+  void sendResponse(uint8_t cmd, uint8_t seq, const uint8_t *data, uint16_t len,
                     bool error = false);
   void sendError(uint8_t seq, uint8_t errorCode, const char *msg = nullptr);
 

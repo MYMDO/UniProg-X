@@ -201,6 +201,16 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 - **Response**: `[RxData:TxLen]`
 - **Description**: Execute raw flash command
 
+### 0x2A: QSPI_STREAM_READ
+- **Request**: `[Cmd:1][AddrLen:1][Addr:3-4 LE][DummyCycles:1][TotalLen:4 LE]`
+  - `Cmd`: Flash read opcode (e.g. `0x03`, `0x13`)
+  - `AddrLen`: Address length (`3` or `4` bytes)
+  - `Addr`: Start address (little-endian)
+  - `DummyCycles`: Multiple of 8 (max 32)
+  - `TotalLen`: Total bytes to stream (uint32, LE, `> 0`)
+- **Response**: Sequence of OPUP response frames (same `SEQ`, `CMD=0x2A`, `FLAGS=0x01`, up to `4096` B each) totaling `TotalLen` bytes
+- **Description**: High-speed streaming read using RP2040 SPI0 DMA double-buffering (24 MHz)
+
 ## 8. AVR ISP Commands (0x30 - 0x3F)
 
 ### 0x30: ISP_ENTER

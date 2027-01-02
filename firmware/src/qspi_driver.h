@@ -56,6 +56,17 @@ public:
                       uint8_t dummyCycles, uint8_t *data, uint32_t len);
 
   /**
+   * @brief Streaming 1-bit read using RP2040 SPI0 DMA double-buffering.
+   * Calls onChunk(data, chunkLen, ctx) for each chunk (up to 4096 bytes)
+   * while DMA concurrently fills the alternate buffer from SPI0.
+   */
+  using StreamChunkCallback = void (*)(const uint8_t *data, uint16_t len,
+                                       void *ctx);
+  bool streamReadHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                    uint8_t dummyCycles, uint32_t totalLen,
+                    StreamChunkCallback onChunk, void *ctx);
+
+  /**
    * @brief Send command byte (respects current mode)
    * @param cmd Command byte to send
    */

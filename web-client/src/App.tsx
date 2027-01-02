@@ -3,7 +3,7 @@ import { OPUPClient, OpupBusEvent, OpupCmd, QSPIMode } from './lib/opup';
 import { WebSerialTransport } from './lib/opup/web-transport';
 import { ChipDef, CHIP_DB, identifySpiChip, is3v3Safe } from './lib/chips';
 import {
-    buildQspiReadPayload,
+    buildQspiStreamReadPayload,
     buildQspiWritePayload,
     chooseFlashAddressing,
 } from './lib/flash/addressing';
@@ -207,14 +207,46 @@ export function App() {
         const startTime = Date.now();
         const totalSize = chip.size;
         const isSpi = chip.type === 'SPI';
-        const chunkSize = isSpi ? 4096 : 256;
-        const addrPlan = isSpi ? chooseFlashAddressing(chip.size, chip.jedecId) : null;
         const out = new Uint8Array(totalSize);
         let lastProgress = -1;
 
-        for (let addr = 0; addr < totalSize; addr += chunkSize) {
-            const len = Math.min(chunkSize, totalSize - addr);
-            if (chip.type === 'I2C') {
+        const reportProgress = (doneBytes: number) => {
+            const p = Math.floor((doneBytes / totalSize) * 100);
+            if (p !== lastProgress) {
+                lastProgress = p;
+                const elapsedSec = (Date.now() - startTime) / 1000;
+                const rate = elapsedSec > 0 ? doneBytes / 1024 / elapsedSec : 0;
+                const remSec = rate > 0 ? (totalSize - doneBytes) / 1024 / rate : 0;
+                setProgress(p);
+                setSpeedKbps(rate);
+                setEtaSec(remSec);
+            }
+        };
+
+        if (isSpi) {
+            const addrPlan = chooseFlashAddressing(chip.size, chip.jedecId);
+            let offset = 0;
+            const streamBlock = 256 * 1024;
+            while (offset < totalSize) {
+                const reqLen = Math.min(streamBlock, totalSize - offset);
+                const payload = buildQspiStreamReadPayload(addrPlan, offset, reqLen, 0);
+                const blockStart = offset;
+                await opupClient.sendStreamCommand(
+                    OpupCmd.QSPI_STREAM_READ,
+                    payload,
+                    reqLen,
+                    (chunk, recTotal) => {
+                        out.set(chunk, blockStart + recTotal - chunk.length);
+                        reportProgress(blockStart + recTotal);
+                    }
+                );
+                offset += reqLen;
+                await delay(0);
+            }
+        } else if (chip.type === 'I2C') {
+            const chunkSize = 256;
+            for (let addr = 0; addr < totalSize; addr += chunkSize) {
+                const len = Math.min(chunkSize, totalSize - addr);
                 let devAddr = chip.address || 0x50;
                 let addrBytes = 2;
                 if (chip.size <= 2048) {
@@ -233,26 +265,11 @@ export function App() {
                 const rp = new Uint8Array([devAddr, len & 0xff, (len >> 8) & 0xff]);
                 const resp = await opupClient.sendCommand(OpupCmd.I2C_READ, rp);
                 out.set(resp.payload, addr);
-            } else if (isSpi && addrPlan) {
-                const payload = buildQspiReadPayload(addrPlan, addr, len, 0);
-                const resp = await opupClient.sendCommand(OpupCmd.QSPI_READ, payload);
-                out.set(resp.payload, addr);
-            } else {
-                throw new Error(`Read not implemented for ${chip.type}`);
-            }
-
-            const p = Math.floor(((addr + len) / totalSize) * 100);
-            if (p !== lastProgress) {
-                lastProgress = p;
-                const elapsedSec = (Date.now() - startTime) / 1000;
-                const doneBytes = addr + len;
-                const rate = elapsedSec > 0 ? doneBytes / 1024 / elapsedSec : 0;
-                const remSec = rate > 0 ? (totalSize - doneBytes) / 1024 / rate : 0;
-                setProgress(p);
-                setSpeedKbps(rate);
-                setEtaSec(remSec);
+                reportProgress(addr + len);
                 await delay(0);
             }
+        } else {
+            throw new Error(`Read not implemented for ${chip.type}`);
         }
 
         const elapsed = (Date.now() - startTime) / 1000;

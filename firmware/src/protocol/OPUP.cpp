@@ -154,6 +154,11 @@ bool OPUP::feedByte(uint8_t byte) {
   return false;
 }
 
+static void opupStreamSender(uint8_t cmd, uint8_t seq, const uint8_t *data,
+                             uint16_t len, void *ctx) {
+  static_cast<OPUP *>(ctx)->sendResponse(cmd, seq, data, len, false);
+}
+
 void OPUP::processPacket() {
   // Activity LED on during command processing
   if (hookActivity)
@@ -168,9 +173,12 @@ void OPUP::processPacket() {
     uint16_t respLen = 0;
 
     driver->resetError();
+    driver->setStreamContext(opupStreamSender, this, currentSeq);
     if (driver->handleCommand(currentCmd, payload, payloadLen, txBuf,
                               respLen)) {
-      sendResponse(currentCmd, currentSeq, txBuf, respLen);
+      if (!driver->responseSent()) {
+        sendResponse(currentCmd, currentSeq, txBuf, respLen);
+      }
       if (hookStatus)
         hookStatus(OPUP_RESULT_SUCCESS);
     } else {
@@ -191,8 +199,8 @@ void OPUP::processPacket() {
     hookActivity(false);
 }
 
-void OPUP::sendResponse(uint8_t cmd, uint8_t seq, uint8_t *data, uint16_t len,
-                        bool error) {
+void OPUP::sendResponse(uint8_t cmd, uint8_t seq, const uint8_t *data,
+                        uint16_t len, bool error) {
   uint8_t header[6];
   header[0] = OPUP_SOF;
   header[1] = seq;

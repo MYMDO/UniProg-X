@@ -285,6 +285,66 @@ public:
       return true;
     }
 
+    // ============================================
+    // 0x2A: QSPI_STREAM_READ (DMA double-buffered HW SPI0 read)
+    // Request: [Cmd:1][AddrLen:1][Addr:3-4 LE][DummyCycles:1][TotalLen:4 LE]
+    // Response: sequence of OPUP frames (max 4096 B each) totaling TotalLen
+    // ============================================
+    case OpupCmd::QSPI_STREAM_READ: {
+      if (len < 2) {
+        respLen = 0;
+        return false;
+      }
+
+      uint8_t flashCmd = payload[0];
+      uint8_t addrLen = payload[1];
+      if ((addrLen != 3 && addrLen != 4) || len < (uint16_t)(2 + addrLen + 5)) {
+        respLen = 0;
+        return false;
+      }
+
+      uint32_t addr = 0;
+      for (uint8_t i = 0; i < addrLen; i++) {
+        addr |= ((uint32_t)payload[2 + i] << (i * 8));
+      }
+
+      uint8_t dummyCycles = payload[2 + addrLen];
+      if ((dummyCycles % 8) != 0 || (dummyCycles / 8) > 4) {
+        respLen = 0;
+        return false;
+      }
+
+      size_t lenOff = 3 + addrLen;
+      uint32_t totalLen = (uint32_t)payload[lenOff] |
+                          ((uint32_t)payload[lenOff + 1] << 8) |
+                          ((uint32_t)payload[lenOff + 2] << 16) |
+                          ((uint32_t)payload[lenOff + 3] << 24);
+      if (totalLen == 0) {
+        respLen = 0;
+        return false;
+      }
+
+      struct StreamCtx {
+        OPUP_QSPI *self;
+      } sctx{this};
+
+      bool ok = qspi.streamReadHw(
+          flashCmd, addr, addrLen, dummyCycles, totalLen,
+          [](const uint8_t *data, uint16_t chunkLen, void *ctx) {
+            auto *s = static_cast<StreamCtx *>(ctx);
+            s->self->sendStreamChunk(OpupCmd::QSPI_STREAM_READ, data, chunkLen);
+          },
+          &sctx);
+      if (!ok) {
+        setError(OPUP_ERR_CMD_FAILED, "SPI DMA error");
+        respLen = 0;
+        return false;
+      }
+
+      respLen = 0;
+      return true;
+    }
+
     default:
       return false;
     }

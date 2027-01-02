@@ -8,6 +8,10 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include <hardware/gpio.h>
+#ifdef ARDUINO_ARCH_RP2040
+#include <hardware/dma.h>
+#include <hardware/spi.h>
+#endif
 #include <hardware/sync.h>
 
 // Inline delay for clock timing (can be adjusted for speed)
@@ -321,6 +325,139 @@ void QSPIDriver::readStandardHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
 
   digitalWrite(Board::PIN_SPI_CS, HIGH);
   SPI.endTransaction();
+}
+
+bool QSPIDriver::streamReadHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                              uint8_t dummyCycles, uint32_t totalLen,
+                              StreamChunkCallback onChunk, void *ctx) {
+  if (totalLen == 0 || onChunk == nullptr) {
+    return false;
+  }
+
+  static uint8_t dmaBuf[2][4096];
+  _bus.acquire(BusMode::SPI0_HW);
+  SPI.beginTransaction(SPISettings(24000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(Board::PIN_SPI_CS, LOW);
+
+  // Build [cmd][addr BE (3-4 bytes)][dummy bytes]
+  uint8_t hdr[1 + 4 + 4];
+  size_t hdrLen = 0;
+  hdr[hdrLen++] = cmd;
+  for (int i = (int)addrLen - 1; i >= 0; i--) {
+    hdr[hdrLen++] = (uint8_t)((addr >> (i * 8)) & 0xFF);
+  }
+  uint8_t dummyBytes = dummyCycles / 8;
+  for (uint8_t i = 0; i < dummyBytes && hdrLen < sizeof(hdr); i++) {
+    hdr[hdrLen++] = 0x00;
+  }
+  SPI.transfer(hdr, nullptr, hdrLen);
+
+  bool ok = true;
+#ifdef ARDUINO_ARCH_RP2040
+  // Explicitly enable SPI0 DMA requests, drain stale RX bytes, clear overrun.
+  spi_get_hw(spi0)->dmacr =
+      SPI_SSPDMACR_TXDMAE_BITS | SPI_SSPDMACR_RXDMAE_BITS;
+  while (spi_is_readable(spi0)) {
+    (void)spi_get_hw(spi0)->dr;
+  }
+  spi_get_hw(spi0)->icr = SPI_SSPICR_RORIC_BITS;
+
+  int txChan = dma_claim_unused_channel(true);
+  int rxChan = dma_claim_unused_channel(true);
+  // Keep dummy byte in SRAM (non-const) to avoid XIP contention.
+  static uint8_t dummyTx = 0xFF;
+
+  dma_channel_config txCfg = dma_channel_get_default_config(txChan);
+  channel_config_set_transfer_data_size(&txCfg, DMA_SIZE_8);
+  channel_config_set_read_increment(&txCfg, false);
+  channel_config_set_write_increment(&txCfg, false);
+  channel_config_set_dreq(&txCfg, DREQ_SPI0_TX);
+  channel_config_set_high_priority(&txCfg, false);
+
+  dma_channel_config rxCfg = dma_channel_get_default_config(rxChan);
+  channel_config_set_transfer_data_size(&rxCfg, DMA_SIZE_8);
+  channel_config_set_read_increment(&rxCfg, false);
+  channel_config_set_write_increment(&rxCfg, true);
+  channel_config_set_dreq(&rxCfg, DREQ_SPI0_RX);
+  channel_config_set_high_priority(&rxCfg, true);
+
+  auto startDmaChunk = [&](uint8_t *dst, uint32_t count) {
+    dma_channel_configure(rxChan, &rxCfg, dst, &spi_get_hw(spi0)->dr, count,
+                          false);
+    dma_channel_configure(txChan, &txCfg, &spi_get_hw(spi0)->dr, &dummyTx,
+                          count, false);
+    dma_start_channel_mask((1u << txChan) | (1u << rxChan));
+  };
+
+  auto waitDmaDone = [&](uint32_t timeoutUs) -> bool {
+    uint32_t startUs = micros();
+    while (dma_channel_is_busy(rxChan) || dma_channel_is_busy(txChan)) {
+      if ((uint32_t)(micros() - startUs) >= timeoutUs) {
+        dma_channel_abort(txChan);
+        dma_channel_abort(rxChan);
+        return false;
+      }
+      tight_loop_contents();
+    }
+    while (spi_get_hw(spi0)->sr & SPI_SSPSR_BSY_BITS) {
+      if ((uint32_t)(micros() - startUs) >= timeoutUs) {
+        return false;
+      }
+      tight_loop_contents();
+    }
+    if ((spi_get_hw(spi0)->ris & SPI_SSPRIS_RORRIS_BITS) != 0) {
+      spi_get_hw(spi0)->icr = SPI_SSPICR_RORIC_BITS;
+      return false;
+    }
+    return true;
+  };
+
+  // Prime first buffer
+  uint32_t remaining = totalLen;
+  int cur = 0;
+  uint32_t curLen = remaining > 4096 ? 4096 : remaining;
+  remaining -= curLen;
+  startDmaChunk(dmaBuf[cur], curLen);
+  if (!waitDmaDone(500000)) {
+    ok = false;
+  }
+
+  // Pipeline: DMA fills alternate buffer while USB CDC + CRC32 sends current
+  while (ok && remaining > 0) {
+    int next = 1 - cur;
+    uint32_t nextLen = remaining > 4096 ? 4096 : remaining;
+    remaining -= nextLen;
+    startDmaChunk(dmaBuf[next], nextLen);
+
+    onChunk(dmaBuf[cur], (uint16_t)curLen, ctx);
+
+    if (!waitDmaDone(500000)) {
+      ok = false;
+      break;
+    }
+    cur = next;
+    curLen = nextLen;
+  }
+
+  if (ok) {
+    onChunk(dmaBuf[cur], (uint16_t)curLen, ctx);
+  }
+
+  dma_channel_unclaim(rxChan);
+  dma_channel_unclaim(txChan);
+#else
+  uint32_t remaining = totalLen;
+  while (remaining > 0) {
+    uint32_t n = remaining > 4096 ? 4096 : remaining;
+    SPI.transfer(nullptr, dmaBuf[0], n);
+    onChunk(dmaBuf[0], (uint16_t)n, ctx);
+    remaining -= n;
+  }
+#endif
+
+  digitalWrite(Board::PIN_SPI_CS, HIGH);
+  SPI.endTransaction();
+  return ok;
 }
 
 void QSPIDriver::readData(uint8_t *data, uint32_t len) {

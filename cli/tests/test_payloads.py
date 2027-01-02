@@ -9,6 +9,7 @@ from flash_addr import (  # noqa: E402
     build_erase_cmd,
     build_pp_payload,
     build_read_payload,
+    build_stream_read_payload,
     choose_addressing,
 )
 
@@ -62,6 +63,18 @@ class TestPayloads(unittest.TestCase):
         self.assertEqual(align_addr(0x01234567, 4096), 0x01234000)
         self.assertEqual(align_addr(0x0123FFFF, 32768), 0x01238000)
         self.assertEqual(align_addr(0x0123FFFF, 65536), 0x01230000)
+
+    def test_stream_read_payload(self):
+        plan3 = choose_addressing(16 * 1024 * 1024, None, 0xEF)
+        self.assertEqual(
+            build_stream_read_payload(plan3, 0x001000, 10000),
+            bytes([0x03, 3, 0x00, 0x10, 0x00, 0, 0x10, 0x27, 0x00, 0x00]),
+        )
+        plan4 = choose_addressing(32 * 1024 * 1024, None, 0xEF)
+        self.assertEqual(
+            build_stream_read_payload(plan4, 0x01234567, 0x100000),
+            bytes([0x13, 4, 0x67, 0x45, 0x23, 0x01, 0, 0x00, 0x00, 0x10, 0x00]),
+        )
 
 
 if __name__ == "__main__":
