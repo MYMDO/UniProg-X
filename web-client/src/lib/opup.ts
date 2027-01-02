@@ -35,7 +35,14 @@ export enum OpupCmd {
     SWD_READ = 0x41,
     SWD_WRITE = 0x42,
 
-    BOOTLOADER = 0x50
+    BOOTLOADER = 0x50,
+    OTA_INFO = 0x51,
+    OTA_BEGIN = 0x52,
+    OTA_CHUNK = 0x53,
+    OTA_FINISH = 0x54,
+    OTA_APPLY = 0x55,
+    OTA_CONFIRM = 0x56,
+    OTA_ROLLBACK = 0x57
 }
 
 /**

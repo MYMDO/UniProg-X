@@ -12,6 +12,7 @@ import { ChipDatabaseView } from './views/ChipDatabaseView';
 import { HexEditorView } from './views/HexEditorView';
 import { BusMonitorView } from './views/BusMonitorView';
 import { DiagnosticsView } from './views/DiagnosticsView';
+import { FirmwareView } from './views/FirmwareView';
 import { SecurityView } from './views/SecurityView';
 import { ScriptView } from './views/ScriptView';
 import { ToastContainer, ToastItem, ToastKind } from './components/ToastContainer';
@@ -499,6 +500,13 @@ export function App() {
                     )}
                     {activeTab === 'diagnostics' && (
                         <DiagnosticsView
+                            connected={connected}
+                            opupClient={opupClient}
+                            onLog={handleLog}
+                        />
+                    )}
+                    {activeTab === 'firmware' && (
+                        <FirmwareView
                             connected={connected}
                             opupClient={opupClient}
                             onLog={handleLog}
