@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flash_addr import (  # noqa: E402
     align_addr,
+    build_bulk_write_payload,
     build_erase_cmd,
     build_pp_payload,
     build_read_payload,
@@ -74,6 +75,18 @@ class TestPayloads(unittest.TestCase):
         self.assertEqual(
             build_stream_read_payload(plan4, 0x01234567, 0x100000),
             bytes([0x13, 4, 0x67, 0x45, 0x23, 0x01, 0, 0x00, 0x00, 0x10, 0x00]),
+        )
+
+    def test_bulk_write_payload(self):
+        plan3 = choose_addressing(16 * 1024 * 1024, None, 0xEF)
+        self.assertEqual(
+            build_bulk_write_payload(plan3, 0x001000, b"\xAA\x55", page_size=256, skip_ff=True),
+            bytes([0x02, 3, 0x00, 0x10, 0x00, 0x00, 0x01, 0x01, 0xAA, 0x55]),
+        )
+        plan4 = choose_addressing(32 * 1024 * 1024, None, 0xEF)
+        self.assertEqual(
+            build_bulk_write_payload(plan4, 0x01234567, b"\xDE\xAD", page_size=512, skip_ff=False),
+            bytes([0x12, 4, 0x67, 0x45, 0x23, 0x01, 0x00, 0x02, 0x00, 0xDE, 0xAD]),
         )
 
 
