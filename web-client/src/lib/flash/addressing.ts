@@ -1,3 +1,5 @@
+import { SfdpInfo } from './sfdp';
+
 export const SIXTEEN_MIB = 16 * 1024 * 1024;
 
 // Manufacturers whose >16 MiB SPI NOR flash parts support standard 4-byte
@@ -21,7 +23,8 @@ export interface FlashAddressing {
  */
 export function chooseFlashAddressing(
   chipSize: number,
-  jedecMfr?: number
+  jedecMfr?: number,
+  sfdp?: SfdpInfo
 ): FlashAddressing {
   if (chipSize <= SIXTEEN_MIB) {
     return {
@@ -29,6 +32,15 @@ export function chooseFlashAddressing(
       addrLen: 3,
       readCmd: 0x03,
       ppCmd: 0x02,
+    };
+  }
+
+  if (sfdp?.supportsAll4bOpcodes) {
+    return {
+      mode: '4B_OPCODES',
+      addrLen: 4,
+      readCmd: 0x13,
+      ppCmd: 0x12,
     };
   }
 

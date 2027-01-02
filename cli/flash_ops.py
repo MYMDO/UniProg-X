@@ -8,11 +8,13 @@ from typing import Optional
 from chipdb import lookup_spi_flash
 from flash_addr import (
     AddressingPlan,
+    SfdpInfo,
     align_addr,
     build_erase_cmd,
     build_pp_payload,
     capacity_from_jedec,
     choose_addressing,
+    parse_jedec_id,
     parse_sfdp,
 )
 from opup_client import OpupCmd
@@ -45,11 +47,13 @@ class FlashOpsMixin:
             return self._addr_info
 
         self.qspi_set_mode(0)
-        jedec = self.qspi_cmd(0x9F, b'\x00\x00\x00')
-        if not jedec or len(jedec) < 3 or jedec[0] in (0x00, 0xFF):
+        raw_jedec = self.qspi_cmd(0x9F, b'\x00' * 11)
+        jedec_id = parse_jedec_id(raw_jedec) if raw_jedec else None
+        if jedec_id is None:
             raise RuntimeError("No valid SPI flash JEDEC ID detected")
 
-        mfr, mem_type, cap_code = jedec[0], jedec[1], jedec[2]
+        bank = jedec_id.bank
+        mfr, mem_type, cap_code = jedec_id.mfr, jedec_id.mem_type, jedec_id.cap_code
         jedec_cap = capacity_from_jedec(mfr, mem_type, cap_code)
 
         sfdp_blob = self.qspi_read(0x5A, 0, 3, 8, 256)
@@ -67,6 +71,7 @@ class FlashOpsMixin:
 
         plan = choose_addressing(capacity, sfdp_info, mfr)
         info = {
+            "bank": bank,
             "mfr": mfr,
             "mem_type": mem_type,
             "cap_code": cap_code,
@@ -103,15 +108,41 @@ class FlashOpsMixin:
         cap = info["capacity"]
         cap_str = f"{cap // (1024 * 1024)} MiB ({cap} bytes)" if cap else "unknown"
         plan: AddressingPlan = info["plan"]
-        print(f"JEDEC ID: 0x{info['mfr']:02X} 0x{info['mem_type']:02X} 0x{info['cap_code']:02X}")
-        db_chip = lookup_spi_flash(info['mfr'], info['mem_type'], info['cap_code'])
+        print(
+            f"JEDEC ID: Bank {info['bank']} 0x{info['mfr']:02X} 0x{info['mem_type']:02X} 0x{info['cap_code']:02X}"
+        )
+        db_chip = (
+            lookup_spi_flash(info['mfr'], info['mem_type'], info['cap_code'])
+            if info['bank'] == 1
+            else None
+        )
         if db_chip:
             v = db_chip.get("voltage")
             v_str = f"{v/1000:.1f}V" if v else "unknown"
             warn = " ⚠ NON-3.3V!" if v and v != 3300 else ""
             print(f"Chip DB:  {db_chip['name']} ({v_str}){warn}")
         print(f"Capacity: {cap_str} (source: {info['capacity_source']})")
-        print(f"SFDP:     {'yes' if info['sfdp'] is not None else 'no'}")
+        sfdp: Optional[SfdpInfo] = info['sfdp']
+        if sfdp is not None:
+            modes = [
+                label
+                for flag, label in (
+                    (sfdp.supports_112, "1-1-2"),
+                    (sfdp.supports_122, "1-2-2"),
+                    (sfdp.supports_114, "1-1-4"),
+                    (sfdp.supports_144, "1-4-4"),
+                )
+                if flag
+            ]
+            erase_sizes = sorted({s for s, _ in sfdp.erase_types})
+            erase_str = "/".join(f"{s // 1024}K" if s >= 1024 else f"{s}B" for s in erase_sizes) or "n/a"
+            print(
+                f"SFDP:     v{sfdp.sfdp_rev or '?'} "
+                f"(page={sfdp.page_size or '?'}B, erase={erase_str}, "
+                f"modes={','.join(modes) or '1-1-1'}, 4BAIT={'yes' if sfdp.has_4bait else 'no'})"
+            )
+        else:
+            print("SFDP:     no")
         print(f"Mode:     {plan.mode} (addr_len={plan.addr_len}, b7_wrap={plan.use_b7_wrap})")
         return info
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OPUPClient, OpupBusEvent, OpupCmd, QSPIMode } from './lib/opup';
 import { WebSerialTransport } from './lib/opup/web-transport';
-import { ChipDef, CHIP_DB, identifySpiChip, is3v3Safe } from './lib/chips';
+import { ChipDef, CHIP_DB, identifySpiChip, identifySpiChipFromProbe, is3v3Safe } from './lib/chips';
+import { formatSfdpSummary, parseJedecId, parseSfdp } from './lib/flash/sfdp';
 import { getErrorMessage } from './lib/errors';
 import { sha256Hex } from './lib/hash';
 import { ChipProgrammer, ProgressInfo } from './lib/programmer';
@@ -191,34 +192,53 @@ export function App() {
     const handleScanSPI = async () => {
         if (!opupClient.isConnected()) return;
         setIsBusy(true);
-        handleLog('Scanning SPI Bus (JEDEC ID)...');
+        handleLog('Scanning SPI Bus (JEDEC ID + SFDP)...');
         try {
-            const pkt = await opupClient.sendCommand(OpupCmd.SPI_SCAN);
-            const count = pkt.payload[0];
-            if (count > 0 && pkt.payload.length >= 4) {
-                const manId = pkt.payload[1];
-                const typeId = pkt.payload[2];
-                const capId = pkt.payload[3];
-                handleLog(
-                    `SPI Detect: ManID=0x${manId.toString(16).toUpperCase().padStart(2, '0')} Type=0x${typeId.toString(16).toUpperCase().padStart(2, '0')} Cap=0x${capId.toString(16).toUpperCase().padStart(2, '0')}`
-                );
-                const match = identifySpiChip(manId, typeId, capId);
-                if (match) {
-                    handleLog(`Identified: ${match.name}${is3v3Safe(match) ? '' : ' [WARNING: NON-3.3V!]'}`);
-                    pushToast(is3v3Safe(match) ? 'success' : 'warn', `Detected ${match.name}`);
-                    setSelectedChip(match);
-                    setMemoryData(new Uint8Array(match.size).fill(0xff));
-                    setLastSha256(null);
-                } else {
-                    handleLog('Unknown SPI Chip');
-                }
-            } else if (pkt.payload.length >= 5) {
-                const raw = Array.from(pkt.payload.slice(1, 5))
+            await opupClient.sendCommand(OpupCmd.QSPI_SET_MODE, new Uint8Array([QSPIMode.STANDARD]));
+            const rawPkt = await opupClient.sendCommand(
+                OpupCmd.QSPI_CMD,
+                new Uint8Array([0x9f, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            );
+            const jedec = parseJedecId(rawPkt.payload);
+            if (!jedec) {
+                const raw = Array.from(rawPkt.payload.slice(0, 6))
                     .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
                     .join(' ');
                 handleLog(`SPI Scan: No chip detected. Raw JEDEC: [${raw}]`);
+                return;
+            }
+
+            const hex2 = (v: number) => `0x${v.toString(16).toUpperCase().padStart(2, '0')}`;
+            handleLog(
+                `SPI Detect: Bank ${jedec.bank} ManID=${hex2(jedec.mfr)} Type=${hex2(jedec.memType)} Cap=${hex2(jedec.capCode)}`
+            );
+
+            let sfdp = null;
+            try {
+                const sfdpPkt = await opupClient.sendCommand(
+                    OpupCmd.QSPI_READ,
+                    new Uint8Array([0x5a, 3, 0, 0, 0, 8, 0x00, 0x01])
+                );
+                sfdp = parseSfdp(sfdpPkt.payload);
+                if (sfdp) {
+                    handleLog(`SFDP: ${formatSfdpSummary(sfdp)}`);
+                } else {
+                    handleLog('SFDP: not present');
+                }
+            } catch {
+                handleLog('SFDP: read failed (continuing with JEDEC ID)');
+            }
+
+            const match = identifySpiChipFromProbe(jedec, sfdp);
+            if (match) {
+                const tag = match.sfdpAuto ? ' [SFDP auto]' : '';
+                handleLog(`Identified: ${match.name}${tag}${is3v3Safe(match) ? '' : ' [WARNING: NON-3.3V!]'}`);
+                pushToast(is3v3Safe(match) ? 'success' : 'warn', `Detected ${match.name}`);
+                setSelectedChip(match);
+                setMemoryData(new Uint8Array(match.size).fill(0xff));
+                setLastSha256(null);
             } else {
-                handleLog('SPI Scan: No chip detected');
+                handleLog('Unknown SPI Chip');
             }
         } catch (err: unknown) {
             handleLog(`SPI Scan Error: ${getErrorMessage(err)}`);

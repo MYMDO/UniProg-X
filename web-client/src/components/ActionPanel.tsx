@@ -112,7 +112,17 @@ export function ActionPanel({
                         {selectedChip.voltageMv ? `${(selectedChip.voltageMv / 1000).toFixed(1)}V` : '3.3V'}
                     </span>
                 </div>
-                <div className="text-[10px] text-[#3d5a70]">ID: {jedecStr}</div>
+                <div className="text-[10px] text-[#3d5a70]">
+                    ID: {selectedChip.jedecBank && selectedChip.jedecBank > 1 ? `B${selectedChip.jedecBank} · ` : ''}
+                    {jedecStr}
+                </div>
+                {selectedChip.sfdp && (
+                    <div className="text-[9px] text-[#00d4ff] truncate" title={`SFDP v${selectedChip.sfdp.sfdpRev}`}>
+                        SFDP v{selectedChip.sfdp.sfdpRev}
+                        {selectedChip.sfdp.supportsAll4bOpcodes ? ' · 4B' : ''}
+                        {selectedChip.sfdp.supports144 ? ' · Quad' : selectedChip.sfdp.supports112 ? ' · Dual' : ''}
+                    </div>
+                )}
                 {!safe3v3 && (
                     <div className="flex items-center gap-1 text-[10px] text-[#ffaa00] pt-0.5">
                         <AlertTriangle className="w-3 h-3 shrink-0" />

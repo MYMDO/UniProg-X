@@ -34,6 +34,40 @@ OPCODES_4B: Dict[str, int] = {
 
 
 @dataclass(frozen=True)
+class JedecId:
+    """Decoded JEDEC 0x9F ID with JEP106 0x7F continuation-bank count."""
+
+    bank: int  # 1-based bank (1 = no 0x7F prefix)
+    mfr: int
+    mem_type: int
+    cap_code: int
+    raw: bytes
+
+
+def parse_jedec_id(raw: bytes) -> Optional[JedecId]:
+    """Decode JEDEC 0x9F response with optional leading 0x7F continuation bytes."""
+    if not raw or len(raw) < 3:
+        return None
+    cont = 0
+    while cont <= len(raw) - 3 and raw[cont] == 0x7F:
+        cont += 1
+    if cont + 3 > len(raw):
+        return None
+    mfr, mem_type, cap_code = raw[cont], raw[cont + 1], raw[cont + 2]
+    if mfr in (0x00, 0xFF, 0x7F):
+        return None
+    if mem_type == 0xFF and cap_code == 0xFF:
+        return None
+    return JedecId(
+        bank=cont + 1,
+        mfr=mfr,
+        mem_type=mem_type,
+        cap_code=cap_code,
+        raw=bytes(raw),
+    )
+
+
+@dataclass(frozen=True)
 class SfdpInfo:
     """Parsed subset of JESD216 SFDP tables."""
 
@@ -47,6 +81,14 @@ class SfdpInfo:
     supports_21h: bool = False  # 4BAIT DWORD1 bit 9 (4KB Erase 21h)
     supports_5ch: bool = False  # 4BAIT DWORD1 bit 10 (32KB Erase 5Ch)
     supports_dch: bool = False  # 4BAIT DWORD1 bit 11 (64KB Erase DCh)
+    sfdp_rev: Optional[str] = None
+    page_size: Optional[int] = None  # BFPT DWORD11 bits[7:4]
+    erase_types: Tuple[Tuple[int, int], ...] = ()  # ((size_bytes, opcode), ...)
+    supports_112: bool = False  # BFPT DWORD1 bit 16
+    supports_122: bool = False  # BFPT DWORD1 bit 20
+    supports_114: bool = False  # BFPT DWORD1 bit 22
+    supports_144: bool = False  # BFPT DWORD1 bit 21
+    qe_requirement: Optional[int] = None  # BFPT DWORD15 bits[22:20]
 
     @property
     def supports_all_4b_opcodes(self) -> bool:
@@ -126,10 +168,15 @@ def parse_sfdp(blob: bytes) -> Optional[SfdpInfo]:
     if not blob or len(blob) < 8 or blob[:4] != b"SFDP":
         return None
 
+    sfdp_rev = f"{blob[5]}.{blob[4]}"
     nph = blob[6] + 1
     address_mode_bits: Optional[int] = None
     address_bytes: Optional[int] = None
     density_bytes: Optional[int] = None
+    page_size: Optional[int] = None
+    erase_types_list = []
+    supports_112 = supports_122 = supports_114 = supports_144 = False
+    qe_requirement: Optional[int] = None
     enter_b7 = False
     has_4bait = False
     s13 = s12 = s21 = s5c = sdc = False
@@ -157,6 +204,10 @@ def parse_sfdp(blob: bytes) -> Optional[SfdpInfo]:
                     address_bytes = 3
                 elif address_mode_bits in (1, 2):
                     address_bytes = 4
+                supports_112 = bool(dw1 & (1 << 16))
+                supports_122 = bool(dw1 & (1 << 20))
+                supports_144 = bool(dw1 & (1 << 21))
+                supports_114 = bool(dw1 & (1 << 22))
             if dw2 is not None:
                 if dw2 & 0x80000000:
                     exp = dw2 & 0x7FFFFFFF
@@ -164,6 +215,27 @@ def parse_sfdp(blob: bytes) -> Optional[SfdpInfo]:
                         density_bytes = (1 << exp) // 8
                 else:
                     density_bytes = (dw2 + 1) // 8
+            if dword_len >= 9:
+                dw8 = _read_u32_le(blob, ptr + 7 * 4)
+                dw9 = _read_u32_le(blob, ptr + 8 * 4)
+                for dw in (dw8, dw9):
+                    if dw is None:
+                        continue
+                    for shift in (0, 16):
+                        size_exp = (dw >> shift) & 0xFF
+                        opcode = (dw >> (shift + 8)) & 0xFF
+                        if 0 < size_exp < 31 and opcode not in (0x00, 0xFF):
+                            erase_types_list.append((1 << size_exp, opcode))
+            if dword_len >= 11:
+                dw11 = _read_u32_le(blob, ptr + 10 * 4)
+                if dw11 is not None:
+                    page_exp = (dw11 >> 4) & 0x0F
+                    if 0 < page_exp <= 16:
+                        page_size = 1 << page_exp
+            if dword_len >= 15:
+                dw15 = _read_u32_le(blob, ptr + 14 * 4)
+                if dw15 is not None:
+                    qe_requirement = (dw15 >> 20) & 0x07
             if dword_len >= 16:
                 dw16 = _read_u32_le(blob, ptr + 15 * 4)
                 if dw16 is not None:
@@ -192,6 +264,14 @@ def parse_sfdp(blob: bytes) -> Optional[SfdpInfo]:
         supports_21h=s21,
         supports_5ch=s5c,
         supports_dch=sdc,
+        sfdp_rev=sfdp_rev,
+        page_size=page_size,
+        erase_types=tuple(erase_types_list),
+        supports_112=supports_112,
+        supports_122=supports_122,
+        supports_114=supports_114,
+        supports_144=supports_144,
+        qe_requirement=qe_requirement,
     )
 
 

@@ -70,7 +70,7 @@ export class ChipProgrammer {
         const report = this.createProgressReporter(totalSize, opts.onProgress);
 
         if (chip.type === 'SPI') {
-            const addrPlan = chooseFlashAddressing(chip.size, chip.jedecId);
+            const addrPlan = chooseFlashAddressing(chip.size, chip.jedecId, chip.sfdp);
             const mode = opts.qspiMode ?? QSPIMode.STANDARD;
 
             if (mode === QSPIMode.QPI) {
@@ -219,7 +219,7 @@ export class ChipProgrammer {
         let programmedPages = 0;
 
         if (chip.type === 'SPI') {
-            const addrPlan = chooseFlashAddressing(chip.size, chip.jedecId);
+            const addrPlan = chooseFlashAddressing(chip.size, chip.jedecId, chip.sfdp);
             const bulkBlock = 2048;
             for (let addr = 0; addr < totalSize; addr += bulkBlock) {
                 throwIfAborted(opts.signal);
