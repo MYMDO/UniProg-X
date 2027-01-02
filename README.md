@@ -2,8 +2,6 @@
 
 UniProg-X is a professional-grade, hyper-scalable, and automated hardware programmer designed for the modern era. Built on the powerful Raspberry Pi Pico (RP2040) and featuring a sleek, web-based interface, it brings hardware programming into the 21st century.
 
-![UniProg-X Interface](UniProg-X_Interface.jpg)
-
 ## 🚀 Features
 
 *   **Universal Support**: Native support for I2C EEPROMs, SPI Flash chips, AVR microcontrollers (ISP), and STM32 microcontrollers (SWD).
