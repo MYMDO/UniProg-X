@@ -345,6 +345,57 @@ public:
       return true;
     }
 
+    // ============================================
+    // QSPI_BULK_WRITE (0x2B): Bulk HW SPI0 page write
+    // Request: [Cmd:1][AddrLen:1][Addr:3-4 LE][PageSize:2 LE][Flags:1][Data:N]
+    // Response: [DataLen:2 LE][ProgrammedPages:2 LE]
+    // ============================================
+    case OpupCmd::QSPI_BULK_WRITE: {
+      if (len < 2) {
+        respLen = 0;
+        return false;
+      }
+
+      uint8_t flashCmd = payload[0];
+      uint8_t addrLen = payload[1];
+      uint16_t hdrSize = (uint16_t)(2 + addrLen + 3);
+      if ((addrLen != 3 && addrLen != 4) || len <= hdrSize) {
+        respLen = 0;
+        return false;
+      }
+
+      uint32_t addr = 0;
+      for (uint8_t i = 0; i < addrLen; i++) {
+        addr |= ((uint32_t)payload[2 + i] << (i * 8));
+      }
+
+      size_t metaOff = 2 + addrLen;
+      uint16_t pageSize = (uint16_t)payload[metaOff] |
+                          ((uint16_t)payload[metaOff + 1] << 8);
+      uint8_t flags = payload[metaOff + 2];
+      if (pageSize == 0 || pageSize > 4096) {
+        respLen = 0;
+        return false;
+      }
+
+      const uint8_t *dataPtr = &payload[hdrSize];
+      uint16_t dataLen = len - hdrSize;
+      uint16_t programmedPages = 0;
+      if (!qspi.bulkWriteHw(flashCmd, addr, addrLen, pageSize, flags, dataPtr,
+                            dataLen, programmedPages)) {
+        setError(OPUP_ERR_CMD_FAILED, "Bulk write failed");
+        respLen = 0;
+        return false;
+      }
+
+      respData[0] = dataLen & 0xFF;
+      respData[1] = (dataLen >> 8) & 0xFF;
+      respData[2] = programmedPages & 0xFF;
+      respData[3] = (programmedPages >> 8) & 0xFF;
+      respLen = 4;
+      return true;
+    }
+
     default:
       return false;
     }

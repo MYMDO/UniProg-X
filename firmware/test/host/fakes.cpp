@@ -72,6 +72,45 @@ bool QSPIDriver::streamReadHw(uint8_t c, uint32_t a, uint8_t l, uint8_t d,
   }
   return true;
 }
+bool QSPIDriver::bulkWriteHw(uint8_t c, uint32_t a, uint8_t l,
+                             uint16_t pageSize, uint8_t flags,
+                             const uint8_t *data, uint16_t len,
+                             uint16_t &programmedPages) {
+  programmedPages = 0;
+  if (len == 0 || data == nullptr || pageSize == 0 || pageSize > 4096 ||
+      (l != 3 && l != 4)) {
+    return false;
+  }
+  _bus.acquire(BusMode::SPI0_HW);
+  const bool skipAllFf = (flags & 0x01) != 0;
+  uint32_t curAddr = a;
+  uint16_t rem = len;
+  const uint8_t *ptr = data;
+  while (rem > 0) {
+    uint16_t space = pageSize - (uint16_t)(curAddr % pageSize);
+    uint16_t chunk = rem < space ? rem : space;
+    bool blank = false;
+    if (skipAllFf) {
+      blank = true;
+      for (uint16_t i = 0; i < chunk; i++) {
+        if (ptr[i] != 0xFF) {
+          blank = false;
+          break;
+        }
+      }
+    }
+    if (!blank) {
+      programmedPages++;
+    }
+    curAddr += chunk;
+    ptr += chunk;
+    rem -= chunk;
+  }
+  g_log.add("cmd:" + std::to_string(c));
+  g_log.add("bulk_write:" + std::to_string(len) + ":" +
+            std::to_string(programmedPages));
+  return true;
+}
 void QSPIDriver::readData(uint8_t *d, uint32_t n) {
   g_log.add("read:" + std::to_string(n));
   for (uint32_t i = 0; i < n; i++)

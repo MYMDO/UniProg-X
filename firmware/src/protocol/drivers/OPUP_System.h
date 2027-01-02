@@ -11,6 +11,8 @@ public:
 
   bool handleCommand(uint8_t cmd, uint8_t *payload, uint16_t len,
                      uint8_t *respData, uint16_t &respLen) override {
+    (void)payload;
+    (void)len;
     switch (cmd) {
     case OpupCmd::SYS_PING: {
       respData[0] = 0xCA;
