@@ -37,6 +37,16 @@ void QSPIDriver::sendDummyCycles(uint8_t c) {
     _bus.setDataDirection(false);
   }
 }
+void QSPIDriver::sendModeAndDummyCycles(uint8_t dummyCycles) {
+  g_log.add("mode_dummy:" + std::to_string(dummyCycles));
+  if (_mode == QSPIMode::DUAL_IO && dummyCycles >= 4) {
+    sendDummyCycles((uint8_t)(dummyCycles - 4));
+  } else if (_mode == QSPIMode::QUAD_IO && dummyCycles >= 2) {
+    sendDummyCycles((uint8_t)(dummyCycles - 2));
+  } else {
+    sendDummyCycles(dummyCycles);
+  }
+}
 void QSPIDriver::writeData(const uint8_t *, uint32_t n) { g_log.add("write:" + std::to_string(n)); }
 void QSPIDriver::readStandardHw(uint8_t c, uint32_t a, uint8_t l, uint8_t d,
                                 uint8_t *data, uint32_t n) {
@@ -59,6 +69,43 @@ bool QSPIDriver::streamReadHw(uint8_t c, uint32_t a, uint8_t l, uint8_t d,
   g_log.add("addr:" + std::to_string(a) + ":" + std::to_string(l));
   g_log.add("dummy:" + std::to_string(d));
   g_log.add("stream:" + std::to_string(totalLen));
+  uint8_t buf[4096];
+  uint32_t rem = totalLen;
+  uint32_t off = 0;
+  while (rem > 0) {
+    uint16_t n = (uint16_t)(rem > 4096 ? 4096 : rem);
+    for (uint16_t i = 0; i < n; i++)
+      buf[i] = (uint8_t)((off + i) & 0xFF);
+    onChunk(buf, n, ctx);
+    off += n;
+    rem -= n;
+  }
+  return true;
+}
+bool QSPIDriver::streamReadPio(uint8_t c, uint32_t a, uint8_t l, uint8_t d,
+                               uint32_t totalLen, StreamChunkCallback onChunk,
+                               void *ctx) {
+  if (totalLen == 0 || onChunk == nullptr) {
+    return false;
+  }
+  const bool isDual =
+      (_mode == QSPIMode::DUAL_OUT || _mode == QSPIMode::DUAL_IO);
+  const bool isQuad =
+      (_mode == QSPIMode::QUAD_OUT || _mode == QSPIMode::QUAD_IO);
+  if (!isDual && !isQuad) {
+    return false;
+  }
+  if (isDual) {
+    _bus.acquire(BusMode::GPIO_2BIT);
+    _bus.setDataDirection(false);
+  } else {
+    _bus.acquire(BusMode::GPIO_4BIT);
+    _bus.setDataDirection(false);
+  }
+  g_log.add("cmd:" + std::to_string(c));
+  g_log.add("addr:" + std::to_string(a) + ":" + std::to_string(l));
+  g_log.add("mode_dummy:" + std::to_string(d));
+  g_log.add("pio_stream:" + std::to_string(totalLen));
   uint8_t buf[4096];
   uint32_t rem = totalLen;
   uint32_t off = 0;

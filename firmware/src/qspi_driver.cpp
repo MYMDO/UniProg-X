@@ -1,6 +1,7 @@
 #include "qspi_driver.h"
 #include "Board.h"
 #include "Logger.h"
+#include "qspi_pio_unpack.h"
 
 // Define Trace Tag
 #define TAG "QSPI"
@@ -10,6 +11,8 @@
 #include <hardware/gpio.h>
 #ifdef ARDUINO_ARCH_RP2040
 #include <hardware/dma.h>
+#include <hardware/pio.h>
+#include <hardware/pio_instructions.h>
 #include <hardware/spi.h>
 #endif
 #include <hardware/sync.h>
@@ -274,6 +277,20 @@ void QSPIDriver::sendDummyCycles(uint8_t cycles) {
   }
 }
 
+void QSPIDriver::sendModeAndDummyCycles(uint8_t dummyCycles) {
+  if (_mode == QSPIMode::DUAL_IO && dummyCycles >= 4) {
+    // 0xFF in Dual mode = 4 clocks (non-continuous-read-mode byte)
+    writeByteDual(0xFF);
+    sendDummyCycles((uint8_t)(dummyCycles - 4));
+  } else if (_mode == QSPIMode::QUAD_IO && dummyCycles >= 2) {
+    // 0xFF in Quad mode = 2 clocks (non-continuous-read-mode byte)
+    writeByteQuad(0xFF);
+    sendDummyCycles((uint8_t)(dummyCycles - 2));
+  } else {
+    sendDummyCycles(dummyCycles);
+  }
+}
+
 void QSPIDriver::writeData(const uint8_t *data, uint32_t len) {
   switch (_mode) {
   case QSPIMode::STANDARD:
@@ -457,6 +474,193 @@ bool QSPIDriver::streamReadHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
 
   digitalWrite(Board::PIN_SPI_CS, HIGH);
   SPI.endTransaction();
+  return ok;
+}
+
+bool QSPIDriver::streamReadPio(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                               uint8_t dummyCycles, uint32_t totalLen,
+                               StreamChunkCallback onChunk, void *ctx) {
+  if (totalLen == 0 || onChunk == nullptr) {
+    return false;
+  }
+
+  const bool isDual =
+      (_mode == QSPIMode::DUAL_OUT || _mode == QSPIMode::DUAL_IO);
+  const bool isQuad =
+      (_mode == QSPIMode::QUAD_OUT || _mode == QSPIMode::QUAD_IO);
+  if (!isDual && !isQuad) {
+    return false;
+  }
+
+  csLow();
+  sendCommand(cmd);
+  sendAddress(addr, addrLen);
+  sendModeAndDummyCycles(dummyCycles);
+
+  if (isDual) {
+    // Keeps IO2 (/WP) and IO3 (/HOLD) actively driven HIGH
+    setIO01Input();
+  } else {
+    setIOsInput();
+  }
+
+  bool ok = true;
+#ifdef ARDUINO_ARCH_RP2040
+  static uint8_t dualLut[256];
+  static uint8_t quadLut[256];
+  static bool lutsReady = false;
+  if (!lutsReady) {
+    qspiPioBuildDualLut(dualLut);
+    qspiPioBuildQuadLut(quadLut);
+    lutsReady = true;
+  }
+
+  static uint32_t pioRawBuf[2][2048];
+  static uint8_t pioOutBuf[4096];
+
+  const uint8_t *lut = isQuad ? quadLut : dualLut;
+  const uint pinCount = isQuad ? 8u : 4u;
+  const uint32_t evenLen = totalLen & ~1u;
+
+  if (evenLen > 0) {
+    int sm = pio_claim_unused_sm(pio0, false);
+    int dmaChan = dma_claim_unused_channel(false);
+
+    if (sm < 0 || dmaChan < 0) {
+      if (sm >= 0) {
+        pio_sm_unclaim(pio0, (uint)sm);
+      }
+      if (dmaChan >= 0) {
+        dma_channel_unclaim((uint)dmaChan);
+      }
+      csHigh();
+      return false;
+    }
+
+    // 5-instruction counted RX program with 1-bit sideset on GP18 (SCK).
+    // clkdiv = 2.0f -> ~16.6 MHz SCK (4 PIO cycles/bit), sample mid-HIGH pulse.
+    const uint16_t insns[5] = {
+        (uint16_t)(pio_encode_pull(false, true) | pio_encode_sideset(1, 0)),
+        (uint16_t)(pio_encode_mov(pio_x, pio_osr) | pio_encode_sideset(1, 0)),
+        (uint16_t)(pio_encode_nop() | pio_encode_sideset(1, 1) |
+                   pio_encode_delay(1)),
+        (uint16_t)(pio_encode_in(pio_pins, pinCount) |
+                   pio_encode_sideset(1, 0)),
+        (uint16_t)(pio_encode_jmp_x_dec(2) | pio_encode_sideset(1, 0)),
+    };
+    const pio_program_t prog = {
+        .instructions = insns,
+        .length = 5,
+        .origin = -1,
+    };
+
+    if (!pio_can_add_program(pio0, &prog)) {
+      dma_channel_unclaim((uint)dmaChan);
+      pio_sm_unclaim(pio0, (uint)sm);
+      csHigh();
+      return false;
+    }
+
+    uint offset = pio_add_program(pio0, &prog);
+    pio_sm_config cfg = pio_get_default_sm_config();
+    sm_config_set_wrap(&cfg, offset + 0, offset + 4);
+    sm_config_set_sideset(&cfg, 1, false, false);
+    sm_config_set_sideset_pins(&cfg, Board::PIN_SPI_SCK);
+    sm_config_set_in_pins(&cfg, Board::PIN_SPI_MISO); // GP16
+    sm_config_set_in_shift(&cfg, false, true, 32);    // shift left, autopush 32
+    sm_config_set_fifo_join(&cfg, PIO_FIFO_JOIN_NONE);
+    sm_config_set_clkdiv(&cfg, 2.0f);
+
+    pio_gpio_init(pio0, Board::PIN_SPI_SCK);
+    pio_sm_set_consecutive_pindirs(pio0, (uint)sm, Board::PIN_SPI_SCK, 1, true);
+    pio_sm_init(pio0, (uint)sm, offset, &cfg);
+    pio_sm_clear_fifos(pio0, (uint)sm);
+    pio_sm_set_enabled(pio0, (uint)sm, true);
+
+    dma_channel_config dmaCfg = dma_channel_get_default_config((uint)dmaChan);
+    channel_config_set_transfer_data_size(&dmaCfg, DMA_SIZE_32);
+    channel_config_set_read_increment(&dmaCfg, false);
+    channel_config_set_write_increment(&dmaCfg, true);
+    channel_config_set_dreq(&dmaCfg, pio_get_dreq(pio0, (uint)sm, false));
+
+    auto startPioChunk = [&](uint32_t *dst, uint32_t byteLen) {
+      const uint32_t wordCount = byteLen / 2u;
+      const uint32_t samples = isQuad ? (byteLen * 2u) : (byteLen * 4u);
+      dma_channel_configure((uint)dmaChan, &dmaCfg, dst, &pio0->rxf[sm],
+                            wordCount, true);
+      pio_sm_put_blocking(pio0, (uint)sm, samples - 1u);
+    };
+
+    auto waitDmaDone = [&](uint32_t timeoutUs) -> bool {
+      uint32_t startUs = micros();
+      while (dma_channel_is_busy((uint)dmaChan)) {
+        if ((uint32_t)(micros() - startUs) >= timeoutUs) {
+          dma_channel_abort((uint)dmaChan);
+          return false;
+        }
+        tight_loop_contents();
+      }
+      return true;
+    };
+
+    uint32_t remaining = evenLen;
+    int cur = 0;
+    uint32_t curLen = remaining > 4096u ? 4096u : remaining;
+    remaining -= curLen;
+    startPioChunk(pioRawBuf[cur], curLen);
+    if (!waitDmaDone(500000)) {
+      ok = false;
+    }
+
+    while (ok && remaining > 0) {
+      int next = 1 - cur;
+      uint32_t nextLen = remaining > 4096u ? 4096u : remaining;
+      remaining -= nextLen;
+      startPioChunk(pioRawBuf[next], nextLen);
+
+      qspiPioUnpackWords(pioRawBuf[cur], curLen / 2u, lut, pioOutBuf);
+      onChunk(pioOutBuf, (uint16_t)curLen, ctx);
+
+      if (!waitDmaDone(500000)) {
+        ok = false;
+        break;
+      }
+      cur = next;
+      curLen = nextLen;
+    }
+
+    if (ok) {
+      qspiPioUnpackWords(pioRawBuf[cur], curLen / 2u, lut, pioOutBuf);
+      onChunk(pioOutBuf, (uint16_t)curLen, ctx);
+    }
+
+    // Always restore PIO, DMA, and GP18 (SCK) to SIO GPIO output LOW.
+    pio_sm_set_enabled(pio0, (uint)sm, false);
+    pio_remove_program(pio0, &prog, offset);
+    pio_sm_unclaim(pio0, (uint)sm);
+    dma_channel_unclaim((uint)dmaChan);
+    gpio_init(Board::PIN_SPI_SCK);
+    gpio_set_dir(Board::PIN_SPI_SCK, GPIO_OUT);
+    gpio_put(Board::PIN_SPI_SCK, 0);
+  }
+
+  if (ok && (totalLen & 1u)) {
+    uint8_t tailByte = 0;
+    readData(&tailByte, 1);
+    onChunk(&tailByte, 1, ctx);
+  }
+#else
+  uint8_t chunkBuf[4096];
+  uint32_t remaining = totalLen;
+  while (remaining > 0) {
+    uint32_t n = remaining > 4096u ? 4096u : remaining;
+    readData(chunkBuf, n);
+    onChunk(chunkBuf, (uint16_t)n, ctx);
+    remaining -= n;
+  }
+#endif
+
+  csHigh();
   return ok;
 }
 

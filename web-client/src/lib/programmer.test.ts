@@ -83,51 +83,58 @@ describe('ChipProgrammer', () => {
     await expect(prog.readChip(testChip3v3, 'Read', { signal: ctrl.signal })).rejects.toThrow(/cancelled/);
   });
 
-  it('uses QSPI_STREAM_READ in Standard mode and QSPI_FAST_READ in Dual/Quad modes', async () => {
+  it('uses QSPI_STREAM_READ with mode-specific opcodes and dummy cycles for Standard/Dual/Quad', async () => {
     const mem = new Uint8Array(4096).fill(0xab);
     const { client, commands } = makeFakeClient(mem);
     const prog = new ChipProgrammer(client);
     await prog.readChip(testChip3v3, 'Std', { qspiMode: QSPIMode.STANDARD });
     expect(commands).toEqual([OpupCmd.QSPI_STREAM_READ]);
 
-    const seen: { cmd: OpupCmd; payload?: Uint8Array }[] = [];
-    const logs: string[] = [];
-    const qspiClient: OpupCommandClient = {
-      async sendCommand(cmd, payload) {
-        seen.push({ cmd, payload });
-        if (cmd === OpupCmd.QSPI_CMD) {
-          return { seq: 1, cmd, flags: 0x01, payload: new Uint8Array([0x00]) }; // QE=0
-        }
-        if (cmd === OpupCmd.QSPI_FAST_READ) {
-          return { seq: 1, cmd, flags: 0x01, payload: mem };
-        }
-        return { seq: 1, cmd, flags: 0x01, payload: new Uint8Array([payload?.[0] ?? 0]) };
-      },
-      async sendStreamCommand() {
-        throw new Error('Should not stream in Dual/Quad mode');
-      },
-    };
-    const qspiProg = new ChipProgrammer(qspiClient);
-    await qspiProg.readChip(testChip3v3, 'Dual', { qspiMode: QSPIMode.DUAL_OUT });
-    expect(seen.map((s) => s.cmd)).toEqual([
-      OpupCmd.QSPI_SET_MODE,
-      OpupCmd.QSPI_FAST_READ,
-      OpupCmd.QSPI_SET_MODE,
-    ]);
-    expect(seen[0].payload?.[0]).toBe(QSPIMode.DUAL_OUT);
-    expect(seen[2].payload?.[0]).toBe(QSPIMode.STANDARD);
+    const cases: {
+      mode: QSPIMode;
+      cmd: number;
+      dummy: number;
+      checkQe: boolean;
+    }[] = [
+      { mode: QSPIMode.DUAL_OUT, cmd: 0x3b, dummy: 8, checkQe: false },
+      { mode: QSPIMode.DUAL_IO, cmd: 0xbb, dummy: 4, checkQe: false },
+      { mode: QSPIMode.QUAD_OUT, cmd: 0x6b, dummy: 8, checkQe: true },
+      { mode: QSPIMode.QUAD_IO, cmd: 0xeb, dummy: 6, checkQe: true },
+    ];
 
-    seen.length = 0;
-    await qspiProg.readChip(testChip3v3, 'Quad', {
-      qspiMode: QSPIMode.QUAD_OUT,
-      onLog: (m) => logs.push(m),
-    });
-    expect(seen.map((s) => s.cmd)).toEqual([
-      OpupCmd.QSPI_CMD,
-      OpupCmd.QSPI_SET_MODE,
-      OpupCmd.QSPI_FAST_READ,
-      OpupCmd.QSPI_SET_MODE,
-    ]);
-    expect(logs.some((l) => l.includes('QE bit is 0'))).toBe(true);
+    for (const c of cases) {
+      const seen: { cmd: OpupCmd; payload?: Uint8Array }[] = [];
+      const logs: string[] = [];
+      const qspiClient: OpupCommandClient = {
+        async sendCommand(cmd, payload) {
+          seen.push({ cmd, payload });
+          if (cmd === OpupCmd.QSPI_CMD) {
+            return { seq: 1, cmd, flags: 0x01, payload: new Uint8Array([0x00]) }; // QE=0
+          }
+          return { seq: 1, cmd, flags: 0x01, payload: new Uint8Array([payload?.[0] ?? 0]) };
+        },
+        async sendStreamCommand(cmd, payload, expectedBytes, onChunk) {
+          seen.push({ cmd, payload });
+          onChunk(mem.subarray(0, expectedBytes), expectedBytes);
+        },
+      };
+      const qspiProg = new ChipProgrammer(qspiClient);
+      await qspiProg.readChip(testChip3v3, 'ModeTest', {
+        qspiMode: c.mode,
+        onLog: (m) => logs.push(m),
+      });
+
+      const expectedCmds = c.checkQe
+        ? [OpupCmd.QSPI_CMD, OpupCmd.QSPI_SET_MODE, OpupCmd.QSPI_STREAM_READ, OpupCmd.QSPI_SET_MODE]
+        : [OpupCmd.QSPI_SET_MODE, OpupCmd.QSPI_STREAM_READ, OpupCmd.QSPI_SET_MODE];
+      expect(seen.map((s) => s.cmd)).toEqual(expectedCmds);
+
+      const streamEntry = seen.find((s) => s.cmd === OpupCmd.QSPI_STREAM_READ)!;
+      expect(streamEntry.payload?.[0]).toBe(c.cmd);
+      expect(streamEntry.payload?.[1]).toBe(3); // addrLen
+      expect(streamEntry.payload?.[5]).toBe(c.dummy);
+      expect(seen[seen.length - 1].payload?.[0]).toBe(QSPIMode.STANDARD);
+      expect(logs.some((l) => l.includes('QE bit is 0'))).toBe(c.checkQe);
+    }
   });
 });
