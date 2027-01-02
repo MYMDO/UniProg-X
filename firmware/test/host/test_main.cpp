@@ -582,6 +582,49 @@ static void test_qspi_stream_read() {
   CHECK(g_log.calls.empty());
 }
 
+static void test_qspi_bulk_write() {
+  TestEnv env;
+
+  // 2 pages (512 B): page 0 has data, page 1 is all 0xFF -> flags=0x01 skips page 1
+  std::vector<uint8_t> payload = {0x02, 3, 0x00, 0x10, 0x00, 0x00, 0x01, 0x01};
+  for (int i = 0; i < 256; i++)
+    payload.push_back((uint8_t)i);
+  for (int i = 0; i < 256; i++)
+    payload.push_back(0xFF);
+
+  Serial.push(build_frame(0xC0, OpupCmd::QSPI_BULK_WRITE, payload));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].cmd == OpupCmd::QSPI_BULK_WRITE);
+    CHECK(frames[0].flags == OPUP_FLAG_RESP);
+    CHECK(frames[0].payload.size() == 4);
+    uint16_t dlen = frames[0].payload[0] | (frames[0].payload[1] << 8);
+    uint16_t pages = frames[0].payload[2] | (frames[0].payload[3] << 8);
+    CHECK(dlen == 512);
+    CHECK(pages == 1);
+  }
+  CHECK(g_log.has("bulk_write:512:1"));
+
+  // Invalid pageSize=0 -> error 0x07
+  Serial.tx.clear();
+  g_log.clear();
+  Serial.push(build_frame(0xC1, OpupCmd::QSPI_BULK_WRITE,
+                          {0x02, 3, 0, 0, 0, 0x00, 0x00, 0x01, 0xAA}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].crc_ok);
+    CHECK(frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR));
+    CHECK(frames[0].payload.size() >= 1 &&
+          frames[0].payload[0] == OPUP_ERR_CMD_FAILED);
+  }
+  CHECK(g_log.calls.empty());
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -598,6 +641,7 @@ int main() {
   test_swd_not_implemented();
   test_flash_bus_wp_hold();
   test_qspi_stream_read();
+  test_qspi_bulk_write();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

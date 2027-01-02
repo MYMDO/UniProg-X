@@ -295,6 +295,23 @@ def build_pp_payload(plan: AddressingPlan, addr: int, data: bytes) -> bytes:
     )
 
 
+def build_bulk_write_payload(
+    plan: AddressingPlan,
+    addr: int,
+    data: bytes,
+    page_size: int = 256,
+    skip_ff: bool = True,
+) -> bytes:
+    """Return OPUP QSPI_BULK_WRITE (0x2B) payload for HW SPI0 multi-page write."""
+    flags = 0x01 if skip_ff else 0x00
+    return (
+        bytes([plan.opcodes["pp"], plan.addr_len])
+        + encode_addr_le(addr, plan.addr_len)
+        + bytes([page_size & 0xFF, (page_size >> 8) & 0xFF, flags])
+        + data
+    )
+
+
 def build_erase_cmd(plan: AddressingPlan, addr: int, erase_type: str = "sector") -> Tuple[int, bytes]:
     """Return (flash opcode, BE address bytes) for sector/block32/block64 erase."""
     if erase_type == "sector":

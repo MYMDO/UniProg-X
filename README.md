@@ -1,26 +1,39 @@
 # UniProg-X: Universal Hardware Programmer
 
-UniProg-X is a professional-grade, hyper-scalable, and automated hardware programmer designed for the modern era. Built on the powerful Raspberry Pi Pico (RP2040) and featuring a sleek, web-based interface, it brings hardware programming into the 21st century.
+Open-source RP2040 (`VCC-GND YD-RP2040`, 16 MB Flash) universal hardware programmer with a binary **OPUP v2** protocol (CRC32, sequencing, resync), **Web Serial** UI, and Python CLI.
 
-## 🚀 Features
+**Live Web UI (GitHub Pages):** https://mymdo.github.io/UniProg-X/
 
-*   **Universal Support**: Native support for I2C EEPROMs, SPI Flash chips, AVR microcontrollers (ISP), and STM32 microcontrollers (SWD).
-*   **OPUP Protocol**: Modern binary protocol with CRC32, sequence numbers, and robust error handling.
-*   **Web-First Interface**: No drivers needed. Works directly in Chrome, Edge, and Opera via the Web Serial API.
-*   **Auto-Detection**: Smart scanning automatically identifies connected chips (I2C & SPI).
-*   **Multi-Protocol**: Supports I2C, SPI, AVR ISP, and STM32 SWD protocols.
-*   **High Performance**: Optimized transfers with adaptive chunking. Powered by RP2040's dual-core architecture.
-*   **Modern UI**: Cyberpunk-themed, responsive interface with glassmorphism and real-time feedback.
-*   **Mode-Aware Interface**: Separate tabs for I2C, SPI, AVR, and STM32 with context-specific controls.
-*   **Virtualized Hex Editor**: Smoothly handle large binary files with efficient virtualization.
-*   **Professional LED Status Indicators**:
-    - **Activity LED (GP25)**: Indicates active data transfer.
-    - **Status LED (GP23/WS2812)**:
-        - **Startup**: Cyan Breathing (Soft fade-in).
-        - **Idle**: Breathing current status color.
-        - **Busy**: Yellow (25% Brightness Cap).
-        - **Success**: Green Breathing (Glitch-free).
-        - **Error**: Red Breathing.
+## Highlights
+
+- **3.3V-only safety guard** built into both Web UI and CLI (warns/blocks non-3.3V targets).
+- **Hardware SPI0 @ 24 MHz + DMA double-buffering (`QSPI_STREAM_READ 0x2A`)** — verified on `W25Q128` (16 MiB random data, exact SHA-256 match):
+  - **Web UI (Chromium):** `25.86s` (`633.5 KiB/s`)
+  - **Web UI (Firefox):** `26.11s` (`627.6 KiB/s`)
+  - **Python CLI:** `26.24s` (`624.3 KiB/s`)
+- **Bulk SPI page programming (`QSPI_BULK_WRITE 0x2B`)** — multi-page writes with in-firmware `WREN (0x06)`, `PP`, `RDSR1 (0x05)` WIP polling, and optional blank (`0xFF`) page skip.
+- **Compact 3-column Web UI** (`TopStatusBar`, `ActionPanel`, `ConsolePanel`) with:
+  - Virtualized **Hex Editor** (search, SHA-256, drag-and-drop `.bin`, `Ctrl+S` save, `Esc` cancel)
+  - Shared **267-chip database** (`shared/chipdb/`)
+  - **Double Dump & Compare**, **Blank Check (0xFF)**, **Verify**, live `KiB/s` + `ETA`, toast notifications
+  - **Security registers** (`SR1`/`SR2`/`SR3` + `/WP`/`/HOLD`), **Script Runner**, **Bus Monitor**, **Diagnostics**
+- **Single source of truth for OPUP v2** (`shared/protocol/opup_spec.json`), checked in CI against firmware, Web UI, CLI, and `protocol.md`.
+
+## Support Matrix
+
+| Interface | Status | Notes |
+|---|---|---|
+| SPI NOR Flash (3.3V, 3B & 4B) | Verified on hardware (`W25Q128`) | `SFDP`, `0x2A` DMA read, `0x2B` bulk write |
+| I2C EEPROM | Built / host-tested | `I2C_SCAN`, `I2C_READ`, `I2C_WRITE` |
+| AVR ISP | Built / host-tested | `ISP_ENTER`, `ISP_XFER`, `ISP_EXIT` |
+| STM32 SWD | Not implemented | Returns explicit `0x08 NOT_IMPLEMENTED` |
+
+## Architecture
+
+- `firmware/` — RP2040 PlatformIO firmware (`vccgnd_yd_rp2040`, 16 MB) + host unit tests (`firmware/test/host/`)
+- `web-client/` — React + TypeScript + Vite Web Serial UI (`ChipProgrammer` service, `OPUPClient`, Vitest)
+- `cli/` — Modular Python CLI (`opup_client.py`, `flash_ops.py`, `flash_addr.py`, `uniprog.py`) + `unittest`
+- `shared/` — `chipdb/` (267 chips) and `protocol/opup_spec.json`
         - **Connection**: Blue Solid.
 *   **Advanced Features**:
     - **AVR Fuse Editor**: Read/write fuse bits with safety confirmations and presets

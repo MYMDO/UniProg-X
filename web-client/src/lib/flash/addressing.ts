@@ -105,3 +105,29 @@ export function buildQspiWritePayload(
   payload.set(data, 2 + plan.addrLen);
   return payload;
 }
+
+/**
+ * Build OPUP QSPI_BULK_WRITE (0x2B) payload:
+ * [Cmd:1][AddrLen:1][Addr:3-4 LE][PageSize:2 LE][Flags:1][Data:N].
+ */
+export function buildQspiBulkWritePayload(
+  plan: FlashAddressing,
+  addr: number,
+  pageSize: number,
+  skipFf: boolean,
+  data: Uint8Array
+): Uint8Array {
+  const hdrLen = 2 + plan.addrLen + 3;
+  const payload = new Uint8Array(hdrLen + data.length);
+  payload[0] = plan.ppCmd;
+  payload[1] = plan.addrLen;
+  for (let i = 0; i < plan.addrLen; i++) {
+    payload[2 + i] = (addr >>> (i * 8)) & 0xff;
+  }
+  const metaOff = 2 + plan.addrLen;
+  payload[metaOff] = pageSize & 0xff;
+  payload[metaOff + 1] = (pageSize >>> 8) & 0xff;
+  payload[metaOff + 2] = skipFf ? 0x01 : 0x00;
+  payload.set(data, hdrLen);
+  return payload;
+}

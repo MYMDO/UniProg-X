@@ -211,6 +211,17 @@ UniProg-X supports advanced Quad SPI modes for high-speed Serial Flash programmi
 - **Response**: Sequence of OPUP response frames (same `SEQ`, `CMD=0x2A`, `FLAGS=0x01`, up to `4096` B each) totaling `TotalLen` bytes
 - **Description**: High-speed streaming read using RP2040 SPI0 DMA double-buffering (24 MHz)
 
+### 0x2B: QSPI_BULK_WRITE
+- **Request**: `[Cmd:1][AddrLen:1][Addr:3-4 LE][PageSize:2 LE][Flags:1][Data:N]`
+  - `Cmd`: Flash page program opcode (e.g. `0x02`, `0x12`)
+  - `AddrLen`: Address length (`3` or `4` bytes)
+  - `Addr`: Start address (little-endian)
+  - `PageSize`: Page size in bytes (`1..4096`, uint16, LE, typically `256`)
+  - `Flags`: Bit 0 (`0x01`) = skip pages whose bytes are all `0xFF`
+  - `Data`: Raw bytes to program (split on `PageSize` boundaries in firmware)
+- **Response**: `[DataLen:2 LE][ProgrammedPages:2 LE]`
+- **Description**: High-speed multi-page write using hardware SPI0 (24 MHz) with in-firmware `WREN (0x06)`, `PP`, and `RDSR1 (0x05)` WIP polling (500 ms timeout)
+
 ## 8. AVR ISP Commands (0x30 - 0x3F)
 
 ### 0x30: ISP_ENTER

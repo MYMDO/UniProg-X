@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Lock, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { OPUPClient, OpupCmd } from '../lib/opup';
+import { getErrorMessage } from '../lib/errors';
 import { DecodedStatusRegs, decodeStatusRegs } from '../lib/flash/statusRegs';
 
 interface SecurityViewProps {
@@ -48,8 +49,8 @@ export function SecurityView({ connected, opupClient, onLog }: SecurityViewProps
             onLog(
                 `Security Scan: SR1=0x${sr1.toString(16).toUpperCase().padStart(2, '0')} SR2=0x${sr2.toString(16).toUpperCase().padStart(2, '0')} SR3=0x${sr3.toString(16).toUpperCase().padStart(2, '0')}`
             );
-        } catch (err: any) {
-            onLog(`Security Scan Error: ${err.message}`);
+        } catch (err: unknown) {
+            onLog(`Security Scan Error: ${getErrorMessage(err)}`);
         } finally {
             setScanning(false);
         }

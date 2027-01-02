@@ -67,6 +67,15 @@ public:
                     StreamChunkCallback onChunk, void *ctx);
 
   /**
+   * @brief Bulk 1-bit page write using hardware SPI0 (WREN + PP + WIP poll).
+   * Splits data on pageSize boundaries. When (flags & 0x01) is set, skips
+   * pages/slices whose bytes are all 0xFF.
+   */
+  bool bulkWriteHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                   uint16_t pageSize, uint8_t flags, const uint8_t *data,
+                   uint16_t len, uint16_t &programmedPages);
+
+  /**
    * @brief Send command byte (respects current mode)
    * @param cmd Command byte to send
    */

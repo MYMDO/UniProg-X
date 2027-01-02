@@ -90,7 +90,7 @@ jobs:
             }
 
       - name: Publish to Releases
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         with:
           tag_name: latest

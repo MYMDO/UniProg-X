@@ -25,6 +25,7 @@ export enum OpupCmd {
     QSPI_FAST_READ = 0x28,   // Fast page read
     QSPI_CMD = 0x29,         // Raw command execution
     QSPI_STREAM_READ = 0x2A, // Streaming DMA read (multi-frame)
+    QSPI_BULK_WRITE = 0x2B,  // Bulk HW SPI0 page write (WREN + PP + WIP poll)
 
     ISP_ENTER = 0x30,
     ISP_XFER = 0x31,
@@ -97,7 +98,6 @@ export class OPUPClient {
 
     constructor(transport: OPUPTransport) {
         this.instanceId = ++OPUPClient.instanceCounter;
-        console.log(`[OPUPClient #${this.instanceId}] Created`);
         this.transport = transport;
         this.transport.onData((data) => this.handleData(data));
     }
@@ -108,6 +108,15 @@ export class OPUPClient {
 
     public onError(callback: (err: Error) => void): void {
         this.transport.onError(callback);
+    }
+
+    public onDisconnect(callback: () => void): void {
+        this.transport.onDisconnect?.(callback);
+    }
+
+    public setDebug(enabled: boolean): void {
+        this.debug = enabled;
+        this.transport.debug = enabled;
     }
 
     public async disconnect(): Promise<void> {
@@ -127,7 +136,7 @@ export class OPUPClient {
         if (this.seqCounter > 255) this.seqCounter = 1;
 
         return new Promise((resolve, reject) => {
-            let timeout: any; // Declare first
+            let timeout: ReturnType<typeof setTimeout>;
 
             // Register the promise BEFORE sending the command
             if (this.debug) {

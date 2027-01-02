@@ -31,4 +31,14 @@ export interface OPUPTransport {
      * Register a callback for transport errors
      */
     onError(callback: (err: Error) => void): void;
+
+    /**
+     * Optional callback fired when underlying port disconnects unexpectedly
+     */
+    onDisconnect?(callback: () => void): void;
+
+    /**
+     * Optional debug logging toggle (off by default to avoid RX overhead)
+     */
+    debug?: boolean;
 }

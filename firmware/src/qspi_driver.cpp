@@ -460,6 +460,90 @@ bool QSPIDriver::streamReadHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
   return ok;
 }
 
+bool QSPIDriver::bulkWriteHw(uint8_t cmd, uint32_t addr, uint8_t addrLen,
+                             uint16_t pageSize, uint8_t flags,
+                             const uint8_t *data, uint16_t len,
+                             uint16_t &programmedPages) {
+  programmedPages = 0;
+  if (len == 0 || data == nullptr || pageSize == 0 || pageSize > 4096 ||
+      (addrLen != 3 && addrLen != 4)) {
+    return false;
+  }
+
+  const bool skipAllFf = (flags & 0x01) != 0;
+  _bus.acquire(BusMode::SPI0_HW);
+  SPI.beginTransaction(SPISettings(24000000, MSBFIRST, SPI_MODE0));
+
+  uint32_t curAddr = addr;
+  uint16_t remaining = len;
+  const uint8_t *ptr = data;
+  bool ok = true;
+
+  while (remaining > 0) {
+    uint16_t pageOff = (uint16_t)(curAddr % pageSize);
+    uint16_t space = pageSize - pageOff;
+    uint16_t chunk = remaining < space ? remaining : space;
+
+    bool isBlank = false;
+    if (skipAllFf) {
+      isBlank = true;
+      for (uint16_t i = 0; i < chunk; i++) {
+        if (ptr[i] != 0xFF) {
+          isBlank = false;
+          break;
+        }
+      }
+    }
+
+    if (!isBlank) {
+      // WREN (0x06)
+      digitalWrite(Board::PIN_SPI_CS, LOW);
+      SPI.transfer(0x06);
+      digitalWrite(Board::PIN_SPI_CS, HIGH);
+
+      // Page Program: [cmd][addr BE][data]
+      uint8_t hdr[1 + 4];
+      size_t hdrLen = 0;
+      hdr[hdrLen++] = cmd;
+      for (int i = (int)addrLen - 1; i >= 0; i--) {
+        hdr[hdrLen++] = (uint8_t)((curAddr >> (i * 8)) & 0xFF);
+      }
+      digitalWrite(Board::PIN_SPI_CS, LOW);
+      SPI.transfer(hdr, nullptr, hdrLen);
+      SPI.transfer(ptr, nullptr, chunk);
+      digitalWrite(Board::PIN_SPI_CS, HIGH);
+
+      // Poll RDSR1 (0x05) until WIP == 0 (timeout 500 ms)
+      uint32_t startUs = micros();
+      while (true) {
+        digitalWrite(Board::PIN_SPI_CS, LOW);
+        SPI.transfer(0x05);
+        uint8_t sr = SPI.transfer(0x00);
+        digitalWrite(Board::PIN_SPI_CS, HIGH);
+        if ((sr & 0x01) == 0) {
+          break;
+        }
+        if ((uint32_t)(micros() - startUs) >= 500000) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) {
+        break;
+      }
+      programmedPages++;
+    }
+
+    curAddr += chunk;
+    ptr += chunk;
+    remaining -= chunk;
+  }
+
+  digitalWrite(Board::PIN_SPI_CS, HIGH);
+  SPI.endTransaction();
+  return ok;
+}
+
 void QSPIDriver::readData(uint8_t *data, uint32_t len) {
   switch (_mode) {
   case QSPIMode::STANDARD:

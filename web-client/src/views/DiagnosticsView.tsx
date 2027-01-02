@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Activity, Cpu, Radio, RefreshCw } from 'lucide-react';
 import { OPUPClient, OpupCmd } from '../lib/opup';
+import { getErrorMessage } from '../lib/errors';
 
 interface DiagnosticsViewProps {
     connected: boolean;
@@ -30,8 +31,8 @@ export function DiagnosticsView({ connected, opupClient, onLog }: DiagnosticsVie
                 setGpio(Array.from(pkt.payload.slice(0, 6)));
                 onLog(`GPIO Test: ${Array.from(pkt.payload.slice(0, 6)).join(' ')}`);
             }
-        } catch (err: any) {
-            onLog(`GPIO Test Error: ${err.message}`);
+        } catch (err: unknown) {
+            onLog(`GPIO Test Error: ${getErrorMessage(err)}`);
         }
     };
 
@@ -44,8 +45,8 @@ export function DiagnosticsView({ connected, opupClient, onLog }: DiagnosticsVie
             const text = ok ? `OK (0xCAFE) · ${dt} ms` : `Unexpected response`;
             setPingResult(text);
             onLog(`SYS_PING: ${text}`);
-        } catch (err: any) {
-            setPingResult(`ERR: ${err.message}`);
+        } catch (err: unknown) {
+            setPingResult(`ERR: ${getErrorMessage(err)}`);
         }
     };
 
@@ -55,14 +56,14 @@ export function DiagnosticsView({ connected, opupClient, onLog }: DiagnosticsVie
             const text = new TextDecoder().decode(pkt.payload);
             setCaps(text);
             onLog(`SYS_GET_CAPS: ${text}`);
-        } catch (err: any) {
-            setCaps(`ERR: ${err.message}`);
+        } catch (err: unknown) {
+            setCaps(`ERR: ${getErrorMessage(err)}`);
         }
     };
 
     const toggleDebug = (checked: boolean) => {
         setDebugLogs(checked);
-        opupClient.debug = checked;
+        opupClient.setDebug(checked);
     };
 
     return (

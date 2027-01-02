@@ -7,9 +7,11 @@ import {
     CopyCheck,
     Download,
     Eraser,
+    FileCheck,
     FolderOpen,
     Save,
     Search,
+    Square,
     Upload,
 } from 'lucide-react';
 import { ChipDef, formatBytes, getQSPIModeName, is3v3Safe } from '../lib/chips';
@@ -30,9 +32,11 @@ interface ActionPanelProps {
     onScanI2C: () => void;
     onRead: () => void;
     onDoubleDump: () => void;
+    onBlankCheck: () => void;
     onVerify: () => void;
     onWrite: () => void;
     onErase: () => void;
+    onCancel: () => void;
     onLoadFile: (file: File) => void;
     onSaveFile: () => void;
 }
@@ -52,9 +56,11 @@ export function ActionPanel({
     onScanI2C,
     onRead,
     onDoubleDump,
+    onBlankCheck,
     onVerify,
     onWrite,
     onErase,
+    onCancel,
     onLoadFile,
     onSaveFile,
 }: ActionPanelProps) {
@@ -162,6 +168,14 @@ export function ActionPanel({
                     Double Dump & Compare
                 </button>
                 <button
+                    onClick={onBlankCheck}
+                    disabled={disabled || selectedChip.type !== 'SPI'}
+                    className="col-span-2 fx-btn px-2 py-1.5 inline-flex items-center justify-center gap-1.5 text-[#7a9ab8] hover:text-[#e8f4ff]"
+                >
+                    <FileCheck className="w-3.5 h-3.5" />
+                    Blank Check (0xFF)
+                </button>
+                <button
                     onClick={onVerify}
                     disabled={disabled}
                     className="fx-btn px-2 py-1.5 inline-flex items-center justify-center gap-1"
@@ -177,6 +191,15 @@ export function ActionPanel({
                     <Eraser className="w-3 h-3" />
                     Erase
                 </button>
+                {isBusy && (
+                    <button
+                        onClick={onCancel}
+                        className="col-span-2 px-2 py-1.5 rounded border border-[#ff335588] bg-[#ff335526] text-[#ff5572] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#ff335538]"
+                    >
+                        <Square className="w-3 h-3 fill-current" />
+                        Cancel Operation
+                    </button>
+                )}
             </div>
 
             {/* File I/O */}
