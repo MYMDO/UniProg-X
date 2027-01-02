@@ -1,0 +1,49 @@
+{
+  "version": "2.0",
+  "sof": "0xA5",
+  "maxPayload": 4096,
+  "rxTimeoutMs": 100,
+  "flags": {
+    "OPUP_FLAG_RESP": "0x01",
+    "OPUP_FLAG_ERROR": "0x02",
+    "OPUP_FLAG_ASYNC": "0x04"
+  },
+  "errors": {
+    "OPUP_ERR_UNKNOWN": "0x00",
+    "OPUP_ERR_INVALID_CMD": "0x01",
+    "OPUP_ERR_CRC": "0x02",
+    "OPUP_ERR_TIMEOUT": "0x03",
+    "OPUP_ERR_NACK": "0x04",
+    "OPUP_ERR_BUSY": "0x05",
+    "OPUP_ERR_INVALID_LEN": "0x06",
+    "OPUP_ERR_CMD_FAILED": "0x07",
+    "OPUP_ERR_NOT_IMPL": "0x08"
+  },
+  "commands": {
+    "SYS_PING": "0x01",
+    "SYS_GET_CAPS": "0x02",
+    "SYS_GET_STATUS": "0x03",
+    "SYS_RESET": "0x04",
+    "SYS_GPIO_TEST": "0x05",
+    "I2C_SCAN": "0x10",
+    "I2C_READ": "0x11",
+    "I2C_WRITE": "0x12",
+    "SPI_SCAN": "0x20",
+    "SPI_CONFIG": "0x21",
+    "SPI_XFER": "0x22",
+    "QSPI_SET_MODE": "0x25",
+    "QSPI_READ": "0x26",
+    "QSPI_WRITE": "0x27",
+    "QSPI_FAST_READ": "0x28",
+    "QSPI_CMD": "0x29",
+    "QSPI_STREAM_READ": "0x2A",
+    "QSPI_BULK_WRITE": "0x2B",
+    "ISP_ENTER": "0x30",
+    "ISP_XFER": "0x31",
+    "ISP_EXIT": "0x32",
+    "SWD_INIT": "0x40",
+    "SWD_READ": "0x41",
+    "SWD_WRITE": "0x42",
+    "BOOTLOADER": "0x50"
+  }
+}
