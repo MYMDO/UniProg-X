@@ -5,6 +5,7 @@
 #include "i2c_driver.h"
 #include "isp_driver.h"
 #include "led_driver.h"
+#include "ota_manager.h"
 #include "qspi_driver.h"
 #include "spi_driver.h"
 #include "swd_driver.h"
@@ -12,6 +13,7 @@
 #include "protocol/OPUP.h"
 #include "protocol/drivers/OPUP_I2C.h"
 #include "protocol/drivers/OPUP_ISP.h"
+#include "protocol/drivers/OPUP_OTA.h"
 #include "protocol/drivers/OPUP_QSPI.h"
 #include "protocol/drivers/OPUP_SPI.h"
 #include "protocol/drivers/OPUP_SWD.h"
@@ -30,6 +32,7 @@ QSPIDriver qspi(flashBus);
 ISPDriver isp;
 SWDDriver swd;
 LEDDriver led;
+OtaManager ota;
 
 // Protocol Handler
 OPUP opup;
@@ -41,6 +44,7 @@ OPUP_SPI opup_spi(spi);
 OPUP_QSPI opup_qspi(qspi);
 OPUP_ISP opup_isp(isp);
 OPUP_SWD opup_swd(swd);
+OPUP_OTA opup_ota(ota);
 
 static void opupActivityHook(bool on) { led.setActivity(on); }
 static void opupStatusHook(uint8_t result) {
@@ -59,7 +63,8 @@ void setup() {
 
   // Initialize Status LED subsystem first for visual feedback
   led.begin();
-  LOG_INFO(TAG, "LED Driver Initialized");
+  ota.begin();
+  LOG_INFO(TAG, "LED & OTA Subsystems Initialized");
 
   // Initialize Communication Drivers
   flashBus.begin();
@@ -90,6 +95,9 @@ void setup() {
   // STM32 SWD: 0x40 - 0x4F
   opup.registerDriver(0x40, 0x4F, &opup_swd);
 
+  // Bootloader & OTA: 0x50 - 0x5F
+  opup.registerDriver(0x50, 0x5F, &opup_ota);
+
   // LED feedback hooks
   opup.setHooks(opupActivityHook, opupStatusHook);
 
@@ -101,4 +109,5 @@ void setup() {
 void loop() {
   opup.update();
   led.update();
+  ota.update();
 }

@@ -4,12 +4,16 @@
 #include "../../src/flash_bus.h"
 #include "../../src/i2c_driver.h"
 #include "../../src/isp_driver.h"
+#include "../../src/led_driver.h"
+#include "../../src/ota_manager.h"
 #include "../../src/qspi_driver.h"
 #include "../../src/spi_driver.h"
 #include "../../src/swd_driver.h"
+#include "../../src/util/sha256.h"
 #include "../../src/protocol/OPUP.h"
 #include "../../src/protocol/drivers/OPUP_I2C.h"
 #include "../../src/protocol/drivers/OPUP_ISP.h"
+#include "../../src/protocol/drivers/OPUP_OTA.h"
 #include "../../src/protocol/drivers/OPUP_QSPI.h"
 #include "../../src/protocol/drivers/OPUP_SPI.h"
 #include "../../src/protocol/drivers/OPUP_SWD.h"
@@ -119,6 +123,7 @@ struct TestEnv {
   QSPIDriver qspi{bus};
   ISPDriver isp;
   SWDDriver swd;
+  OtaManager ota;
   OPUP opup;
   OPUP_System opup_sys;
   OPUP_I2C opup_i2c{i2c};
@@ -126,6 +131,7 @@ struct TestEnv {
   OPUP_QSPI opup_qspi{qspi};
   OPUP_ISP opup_isp{isp};
   OPUP_SWD opup_swd{swd};
+  OPUP_OTA opup_ota{ota};
 
   TestEnv() {
     g_millis = 0;
@@ -136,12 +142,14 @@ struct TestEnv {
     Serial.tx.clear();
     g_log.clear();
     bus.begin();
+    ota.begin();
     opup.registerDriver(0x00, 0x0F, &opup_sys);
     opup.registerDriver(0x10, 0x1F, &opup_i2c);
     opup.registerDriver(0x20, 0x24, &opup_spi);
     opup.registerDriver(0x25, 0x2F, &opup_qspi);
     opup.registerDriver(0x30, 0x3F, &opup_isp);
     opup.registerDriver(0x40, 0x4F, &opup_swd);
+    opup.registerDriver(0x50, 0x5F, &opup_ota);
     opup.begin();
   }
 };
@@ -625,6 +633,91 @@ static void test_qspi_bulk_write() {
   CHECK(g_log.calls.empty());
 }
 
+static void test_sha256_and_ota() {
+  // NIST SHA-256 vectors: "" and "abc"
+  uint8_t dig[32];
+  char hex[65];
+  Sha256 s;
+  s.final(dig);
+  Sha256::toHex(dig, hex);
+  CHECK(std::strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
+
+  s.init();
+  s.update(reinterpret_cast<const uint8_t *>("abc"), 3);
+  s.final(dig);
+  Sha256::toHex(dig, hex);
+  CHECK(std::strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+
+  // RP2040 vector table validation
+  std::vector<uint8_t> img(512, 0);
+  // Initial SP = 0x20041000, Reset = 0x100001F5 (Thumb bit set)
+  img[0x100] = 0x00; img[0x101] = 0x10; img[0x102] = 0x04; img[0x103] = 0x20;
+  img[0x104] = 0xF5; img[0x105] = 0x01; img[0x106] = 0x00; img[0x107] = 0x10;
+  CHECK(OtaManager::validateRp2040VectorTable(img.data(), img.size()));
+  img[0x103] = 0x00; // invalid SP
+  CHECK(!OtaManager::validateRp2040VectorTable(img.data(), img.size()));
+  img[0x103] = 0x20;
+  img[0x104] = 0xF4; // missing Thumb bit
+  CHECK(!OtaManager::validateRp2040VectorTable(img.data(), img.size()));
+
+  // OPUP OTA flow: INFO -> BEGIN -> CHUNK -> FINISH -> APPLY -> CONFIRM
+  TestEnv env;
+  Serial.push(build_frame(0xD0, OpupCmd::OTA_INFO, {}));
+  env.opup.update();
+  auto frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1 && frames[0].crc_ok && frames[0].cmd == OpupCmd::OTA_INFO);
+
+  // OTA_BEGIN with short payload -> 0x06 INVALID_LEN
+  Serial.tx.clear();
+  Serial.push(build_frame(0xD1, OpupCmd::OTA_BEGIN, {1, 2, 3}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1 && frames[0].flags == (OPUP_FLAG_RESP | OPUP_FLAG_ERROR) &&
+        frames[0].payload[0] == OPUP_ERR_INVALID_LEN);
+
+  // Valid OTA_BEGIN (totalSize=512, sha=dig, ver="2.1.1")
+  std::vector<uint8_t> beginPayload = {0x00, 0x02, 0x00, 0x00};
+  beginPayload.insert(beginPayload.end(), dig, dig + 32);
+  beginPayload.push_back(5);
+  const char *ver = "2.1.1";
+  beginPayload.insert(beginPayload.end(), ver, ver + 5);
+  Serial.tx.clear();
+  Serial.push(build_frame(0xD2, OpupCmd::OTA_BEGIN, beginPayload));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1 && frames[0].flags == OPUP_FLAG_RESP);
+
+  // OTA_CHUNK (offset=0, 512 bytes)
+  std::vector<uint8_t> chunkPayload = {0, 0, 0, 0};
+  chunkPayload.insert(chunkPayload.end(), img.begin(), img.end());
+  Serial.tx.clear();
+  Serial.push(build_frame(0xD3, OpupCmd::OTA_CHUNK, chunkPayload));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1 && frames[0].flags == OPUP_FLAG_RESP && frames[0].payload.size() == 4);
+
+  // OTA_FINISH
+  Serial.tx.clear();
+  Serial.push(build_frame(0xD4, OpupCmd::OTA_FINISH, {}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1 && frames[0].flags == OPUP_FLAG_RESP && frames[0].payload.size() == 32);
+
+  // OTA_APPLY
+  Serial.tx.clear();
+  Serial.push(build_frame(0xD5, OpupCmd::OTA_APPLY, {}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1 && frames[0].flags == OPUP_FLAG_RESP);
+
+  // OTA_CONFIRM
+  Serial.tx.clear();
+  Serial.push(build_frame(0xD6, OpupCmd::OTA_CONFIRM, {}));
+  env.opup.update();
+  frames = parse_frames(Serial.tx);
+  CHECK(frames.size() == 1 && frames[0].flags == OPUP_FLAG_RESP);
+}
+
 int main() {
   test_crc32_vector();
   test_ping();
@@ -642,6 +735,7 @@ int main() {
   test_flash_bus_wp_hold();
   test_qspi_stream_read();
   test_qspi_bulk_write();
+  test_sha256_and_ota();
   std::printf("OPUP host tests: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }
