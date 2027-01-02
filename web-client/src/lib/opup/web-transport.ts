@@ -11,7 +11,7 @@ export class WebSerialTransport implements OPUPTransport {
     async connect(): Promise<void> {
         try {
             this.port = await navigator.serial.requestPort();
-            await this.port.open({ baudRate: 115200 });
+            await this.port.open({ baudRate: 115200, bufferSize: 65536 });
             // Assert DTR/RTS. Firmware expects DTR for Serial.io operation.
             await this.port.setSignals({ dataTerminalReady: true, requestToSend: true });
 

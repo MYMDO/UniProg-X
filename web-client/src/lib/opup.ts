@@ -252,17 +252,32 @@ export class OPUPClient {
         });
     }
 
-    // Preallocated buffer for incoming data (avoids number[]/splice overhead)
-    private rxBuffer = new Uint8Array(16384);
+    // Preallocated buffer for incoming data (grows dynamically up to 1 MiB to avoid dropping frames)
+    private rxBuffer = new Uint8Array(65536);
+    private static readonly MAX_RX_BUFFER = 1048576;
     private rxLen = 0;
     public debug = false;
 
     private handleData(chunk: Uint8Array) {
-        if (this.rxLen + chunk.length > this.rxBuffer.length) {
-            // Buffer too large, reset to prevent freeze
-            this.rxLen = 0;
-            if (chunk.length > this.rxBuffer.length) {
-                return;
+        const needed = this.rxLen + chunk.length;
+        if (needed > this.rxBuffer.length) {
+            if (needed > OPUPClient.MAX_RX_BUFFER) {
+                // Corrupt runaway stream: reset to prevent unbounded growth
+                this.rxLen = 0;
+                if (chunk.length > this.rxBuffer.length) {
+                    return;
+                }
+            } else {
+                let newSize = this.rxBuffer.length * 2;
+                while (newSize < needed) {
+                    newSize *= 2;
+                }
+                if (newSize > OPUPClient.MAX_RX_BUFFER) {
+                    newSize = OPUPClient.MAX_RX_BUFFER;
+                }
+                const grown = new Uint8Array(newSize);
+                grown.set(this.rxBuffer.subarray(0, this.rxLen), 0);
+                this.rxBuffer = grown;
             }
         }
 
@@ -282,7 +297,7 @@ export class OPUPClient {
 
     private processBuffer() {
         let iterations = 0;
-        const MAX_ITERATIONS = 100; // Prevent infinite loop
+        const MAX_ITERATIONS = 512; // Allow large multi-frame bursts without stalling
 
         while (this.rxLen >= 6 && iterations < MAX_ITERATIONS) {
             iterations++;

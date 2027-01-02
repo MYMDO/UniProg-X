@@ -109,4 +109,50 @@ describe('OPUPClient fast rx buffer', () => {
     expect(total[4096]).toBe(0);
     expect(total[9999]).toBe(9999 & 0xff);
   });
+
+  it('receives a 32 KiB stream delivered as a single >16 KiB burst with split frame', async () => {
+    const transport = new MockTransport();
+    const client = new OPUPClient(transport);
+    await client.connect();
+
+    const totalLen = 32768;
+    const expected = new Uint8Array(totalLen);
+    for (let i = 0; i < totalLen; i++) expected[i] = (i * 7 + 3) & 0xff;
+
+    const got = new Uint8Array(totalLen);
+    const frameSizes: number[] = [];
+    const promise = client.sendStreamCommand(
+      OpupCmd.QSPI_STREAM_READ,
+      new Uint8Array([0x03, 3, 0, 0, 0, 0, 0, 0x80, 0, 0]),
+      totalLen,
+      (chunk, receivedTotal) => {
+        frameSizes.push(chunk.length);
+        got.set(chunk, receivedTotal - chunk.length);
+      }
+    );
+    const seq = transport.lastWrite![1];
+
+    const frames: Uint8Array[] = [];
+    let wireLen = 0;
+    for (let off = 0; off < totalLen; off += 4096) {
+      const f = buildRespFrame(seq, OpupCmd.QSPI_STREAM_READ, expected.subarray(off, off + 4096));
+      frames.push(f);
+      wireLen += f.length;
+    }
+    const wire = new Uint8Array(wireLen);
+    let pos = 0;
+    for (const f of frames) {
+      wire.set(f, pos);
+      pos += f.length;
+    }
+
+    // Split right in the middle of frame 5 so first emit is >16 KiB and ends mid-frame
+    const splitPoint = 4 * 4106 + 512;
+    transport.emit(wire.subarray(0, splitPoint));
+    transport.emit(wire.subarray(splitPoint));
+
+    await promise;
+    expect(frameSizes).toEqual([4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096]);
+    expect(got).toEqual(expected);
+  });
 });
