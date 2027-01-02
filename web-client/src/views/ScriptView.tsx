@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Play, Trash2 } from 'lucide-react';
 import { OPUPClient, OpupCmd } from '../lib/opup';
+import { getErrorMessage } from '../lib/errors';
 
 interface ScriptViewProps {
     connected: boolean;
@@ -117,9 +118,10 @@ export function ScriptView({ connected, opupClient, onLog }: ScriptViewProps) {
             await fn(api, append, hex);
             append('--- Done ---');
             onLog('Script finished OK');
-        } catch (err: any) {
-            append(`ERROR: ${err.message}`);
-            onLog(`Script error: ${err.message}`);
+        } catch (err: unknown) {
+            const msg = getErrorMessage(err);
+            append(`ERROR: ${msg}`);
+            onLog(`Script error: ${msg}`);
         } finally {
             setRunning(false);
         }

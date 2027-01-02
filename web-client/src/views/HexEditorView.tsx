@@ -9,6 +9,7 @@ interface HexEditorViewProps {
     data: Uint8Array;
     lastSha256: string | null;
     onSha256Computed: (digest: string) => void;
+    onDropFile?: (file: File) => void;
 }
 
 export function HexEditorView({
@@ -16,10 +17,12 @@ export function HexEditorView({
     data,
     lastSha256,
     onSha256Computed,
+    onDropFile,
 }: HexEditorViewProps) {
     const [searchText, setSearchText] = useState('');
     const [searchResult, setSearchResult] = useState<string | null>(null);
     const [hashing, setHashing] = useState(false);
+    const [dragging, setDragging] = useState(false);
 
     const handleComputeHash = async () => {
         setHashing(true);
@@ -71,7 +74,24 @@ export function HexEditorView({
     };
 
     return (
-        <div className="h-full flex flex-col p-6 gap-4 overflow-hidden">
+        <div
+            className={`h-full flex flex-col p-6 gap-4 overflow-hidden transition-colors ${
+                dragging ? 'ring-2 ring-inset ring-cyan-400/70 bg-cyan-950/10' : ''
+            }`}
+            onDragOver={(e) => {
+                if (!onDropFile) return;
+                e.preventDefault();
+                setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+                if (!onDropFile) return;
+                e.preventDefault();
+                setDragging(false);
+                const f = e.dataTransfer.files?.[0];
+                if (f) onDropFile(f);
+            }}
+        >
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h1 className="text-xl font-bold text-slate-100">Hex Editor — {selectedChip.name}</h1>

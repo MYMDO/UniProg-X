@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildQspiBulkWritePayload,
   buildQspiReadPayload,
   buildQspiWritePayload,
   chooseFlashAddressing,
@@ -65,5 +66,17 @@ describe('SPI flash addressing', () => {
     expect(() => chooseFlashAddressing(32 * 1024 * 1024, 0x99)).toThrow(
       /0x99/
     );
+  });
+
+  it('builds QSPI_BULK_WRITE (0x2B) payloads for 3B and 4B addressing', () => {
+    const plan3 = chooseFlashAddressing(SIXTEEN_MIB, 0xef);
+    expect(
+      Array.from(buildQspiBulkWritePayload(plan3, 0x001000, 256, true, new Uint8Array([0xaa, 0x55])))
+    ).toEqual([0x02, 3, 0x00, 0x10, 0x00, 0x00, 0x01, 0x01, 0xaa, 0x55]);
+
+    const plan4 = chooseFlashAddressing(32 * 1024 * 1024, 0xef);
+    expect(
+      Array.from(buildQspiBulkWritePayload(plan4, 0x01234567, 512, false, new Uint8Array([0xde, 0xad])))
+    ).toEqual([0x12, 4, 0x67, 0x45, 0x23, 0x01, 0x00, 0x02, 0x00, 0xde, 0xad]);
   });
 });
